@@ -17,23 +17,37 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
   `UpdateLayeredWindow`), arte embutida no executável, fontes GDI+ e repintura **somente
   em eventos** (sem timer nem render contínuo).
 - Abas **Início, Gráficos, Controles, Troféus e Tradução**, além do modal Sobre.
-- **JOGAR** executa
-  `out\build\win-amd64\Release\DeadToRightsRecomp.exe --game_data_root="<raiz>\game"`
-  (ou `--game_data_root="<raiz>"` quando `Default.xex` está direto na raiz).
-  O launcher identifica a pasta do jogo por `game\Default.xex` (layout do projeto) ou
-  `Default.xex` na própria raiz (pasta portátil onde a pessoa coloca o jogo); a barra de
-  status mostra `Pronto para jogar • <raiz>`, avisa
+- **JOGAR** executa `DeadToRightsRecomp.exe --game_data_root="<dados>"`. O executável é
+  usado de `<raiz>\out\build\win-amd64\Release\` quando esse runtime externo existe
+  (desenvolvimento) ou, caso contrário, do runtime embutido extraído em
+  `%LOCALAPPDATA%\DeadToRightsRecomp\runtime\`. `<dados>` é `<raiz>\game`, `<raiz>`
+  (quando `Default.xex` está direto na raiz) ou a subpasta imediata que contém
+  `Default.xex` (ex.: `<raiz>\Dead to Rights Retribution`). O launcher identifica a
+  pasta do jogo por `game\Default.xex` (layout do projeto), `Default.xex` na própria
+  raiz ou `Default.xex` numa subpasta imediata (pasta portátil onde a pessoa coloca o
+  jogo); a barra de status mostra `Pronto para jogar • <raiz>`, avisa
   `Coloque os arquivos do jogo em game\ (falta Default.xex).` quando o executável existe
-  mas os arquivos originais não, e avisa
-  `Jogo identificado, mas falta o executável compilado.` quando só há o jogo. Sem
+  mas os arquivos originais não, e avisa `Jogo identificado, mas falta o executável
+  compilado.` quando só há o jogo e o launcher foi compilado sem runtime embutido. Sem
   `Default.xex`, **JOGAR** não inicia o jogo. Na aba **Início**, o botão **Selecionar
   jogo** (ao lado do selo de versão) abre o seletor de pasta a qualquer momento. Se o
   launcher estiver numa pasta sem projeto local, ele procura em cada disco fixo
   `<disco>:\DeadToRightsRecomp`; se não achar, **JOGAR** também abre o seletor. A pasta
-  escolhida é normalizada para a raiz com `out\build\win-amd64\Release\DeadToRightsRecomp.exe`
-  ou `game\Default.xex` e fica gravada em `DeadToRightsLauncher.ini` (`[jogo] root_dir`),
-  sendo reutilizada nos próximos inícios. Se a pasta ao lado do launcher tiver o jogo
-  local (`game\Default.xex`) e o executável, ela tem prioridade sobre o INI.
+  escolhida é normalizada para a raiz com `out\build\win-amd64\Release\DeadToRightsRecomp.exe`,
+  `game\Default.xex` ou `Default.xex` (inclusive em subpasta imediata) e fica gravada em
+  `DeadToRightsLauncher.ini` (`[jogo] root_dir`), sendo reutilizada nos próximos inícios.
+  Se a pasta ao lado do launcher tiver o jogo local e runtime embutido ou externo, ela
+  tem prioridade sobre o INI.
+- **Runtime embutido**: o `DeadToRightsLauncher.exe` empacota como recursos `RCDATA`
+  (IDs 201–222, manifesto `runtime_embed.tsv` no ID 105) o `DeadToRightsRecomp.exe`
+  compilado, as 20 DLLs do SDK ReXGlue/SDL3/Tracy e o `DeadToRightsRecomp.toml` limpo de
+  `config/` (22 arquivos, 83.222.196 bytes; launcher final com 85.820.414 bytes). Na
+  primeira execução em uma pasta sem o runtime externo, o launcher extrai tudo para
+  `%LOCALAPPDATA%\DeadToRightsRecomp\runtime` (via arquivo `.tmp` + `MoveFileEx`), sem
+  nunca sobrescrever o TOML do jogador; nas execuções seguintes só regrava o que estiver
+  ausente ou com tamanho diferente. O TOML extraído é o perfil de baixo consumo limpo
+  (`game_vfs_overlay = ""`). Se `out\build\win-amd64\Release\DeadToRightsRecomp.exe`
+  existir ao lado do jogo, ele é usado e nada é extraído.
 - **Gráficos**: fullscreen, resolução, driver (D3D12/Vulkan), VSync, limite de FPS,
   escala de renderização, anisotrópico, MSAA 2x, shaders assíncronos, half-pixel, tearing,
   botão **Aplicar perfil de baixo consumo**, salvar/recarregar. Tudo é gravado no
@@ -148,6 +162,7 @@ launcher/                       codigo-fonte do launcher nativo
   art/base.png, trophies.png    arte embutida (fundo e sprite sheet 10x5)
   data/trofeus_ptbr.tsv         catalogo PT-BR dos 50 trofeus
   *.cpp, *.h, resources.rc, app.ico, app.manifest
+  runtime_embed.tsv             manifesto dos arquivos do runtime embutido (id|arquivo)
 scripts/build-launcher.ps1      build do launcher com MinGW-w64
 tools/traduzir_ptbr.py          gerador do overlay de traducao PT-BR
 metadata/                       achievements.toml + icones 64x64 extraidos do XEX
@@ -193,7 +208,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-launcher.ps1
 ```
 
 Gera `DeadToRightsLauncher.exe` na raiz do projeto. Opções: `-Output <exe>`,
-`-Compiler <g++.exe>`, `-Windres <windres.exe>`.
+`-Compiler <g++.exe>`, `-Windres <windres.exe>`. Quando
+`out\build\win-amd64\Release\` tem o executável compilado e as DLLs, o script embute o
+runtime inteiro (22 arquivos; o TOML vem de `config\DeadToRightsRecomp.toml`) e gera um
+launcher autocontido. Se algum arquivo do runtime faltar, avisa e gera o launcher sem
+runtime embutido.
 
 ### 4. Executar
 
@@ -212,21 +231,25 @@ status mostra `Jogo não encontrado. Use Selecionar jogo para escolher a pasta.`
 o botão **Selecionar jogo** (aba Início) quanto **JOGAR** abrem o seletor de pasta;
 escolha a raiz do projeto (a que contém
 `out\build\win-amd64\Release\DeadToRightsRecomp.exe`), a pasta `Release`, a pasta
-`game` ou a pasta onde estão os arquivos originais (`Default.xex`). A escolha é salva
-no mesmo INI e a barra de status confirma `Pasta do jogo: <raiz>`; uma pasta inválida
-mostra o caminho escolhido no aviso. Sem o executável compilado (o release não inclui
-`DeadToRightsRecomp.exe`) o launcher identifica a pasta do jogo mas não inicia; sem
-`game\Default.xex` (o release também não inclui os arquivos de `game/`) o launcher
-avisa e não inicia o jogo.
+`game` ou a pasta onde estão os arquivos originais (`Default.xex`, na raiz ou em
+subpasta imediata). A escolha é salva no mesmo INI e a barra de status confirma
+`Pasta do jogo: <raiz>`; uma pasta inválida mostra o caminho escolhido no aviso.
 
-**Pasta portátil com os assets:** `Desktop\Nova pasta` foi montada como pacote
-completo (`DeadToRightsLauncher.exe`, `DeadToRightsRecomp.toml`, `traduzir_ptbr.py`,
-`LEIA-ME.txt`, `out\build\win-amd64\Release\` com o executável compilado e DLLs, e
-`game\LEIA-ME.txt`): basta copiar os arquivos originais do jogo para `game\` (ou
-`Default.xex` + pastas direto na raiz) para o launcher identificar
-`Pronto para jogar • <pasta>`. O INI existente continua apontando
-`E:\DeadToRightsRecomp` enquanto `game\Default.xex` não existir nessa pasta; quando
-existir, o launcher passa a usar a pasta local e grava isso no INI.
+Sem runtime externo em `<raiz>\out\build\win-amd64\Release\`, o launcher usa o runtime
+embutido: extrai os 22 arquivos para `%LOCALAPPDATA%\DeadToRightsRecomp\runtime` e
+executa o jogo de lá (o `--game_data_root` continua apontando para os arquivos
+originais ao lado do launcher/raiz escolhida). Sem `Default.xex` (o release não inclui
+os arquivos de `game/`) o launcher avisa e não inicia o jogo; sem runtime externo e
+sem runtime embutido (build de desenvolvimento feito sem a pasta `Release`), avisa
+`Jogo identificado, mas falta o executável compilado.` e não inicia. Falha de escrita no
+cache mostra `Falha ao extrair o jogo embutido.`.
+
+**Pasta portátil com os assets:** `Desktop\Nova pasta` tem o launcher autocontido e a
+pasta `Dead to Rights Retribution\` com os arquivos originais (`Default.xex`): o
+launcher identifica a pasta local (`Pronto para jogar • <pasta>`), extrai o runtime
+embutido para `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`, grava
+`root_dir=Desktop\Nova pasta` no INI e passa a usar essa pasta. O runtime extraído é
+idêntico byte a byte ao de `out\build\win-amd64\Release` (TOML limpo de `config/`).
 
 ## Estado verificado
 
@@ -252,7 +275,17 @@ existir, o launcher passa a usar a pasta local e grava isso no INI.
   com o jogo mostra `Jogo identificado, mas falta o executável compilado.`, launcher
   sozinho encontra `E:\DeadToRightsRecomp` e grava o INI, pasta local com jogo tem
   prioridade sobre INI e seletor aceita `<pasta>\game` normalizando para `<pasta>`;
-  testes de inicialização do jogo (31/12/2026): sem overlay renderiza a logo
+  runtime embutido (31/12/2026, sem abrir o jogo): build gerou launcher de 85.820.414
+  bytes (SHA-256 `83f8ae91ade9cc857a23b5ccb51943c2a74ce8195b266f86763f2bcb4a32cb94`) com
+  22 arquivos embutidos; em pasta local com `Dead to Rights Retribution\Default.xex` a
+  primeira execução extraiu 22 arquivos (83.222.196 bytes) com 0 diferenças de SHA-256
+  em relação às fontes (`DeadToRightsRecomp.exe` SHA-256
+  `40598b280ed2cb4aafc87c82b410deca0ca6b2fd3b5369c69edcaa953f3d10cd`); a segunda
+  execução não regravou o exe (timestamp igual) e preservou um TOML editado; o launcher
+  em `E:\DeadToRightsRecomp` usou o runtime externo e não extraiu nada; `Desktop\Nova
+  pasta` mostrou `Pronto para jogar • Desktop\Nova pasta` e o cache real em
+  `%LOCALAPPDATA%` ficou com os 22 arquivos íntegros; em todos os testes
+  `jogo_aberto=False`; testes de inicialização do jogo (31/12/2026): sem overlay renderiza a logo
   Namco, overlay vazio e cópias idênticas dos 13 `.xen` renderizam, overlay com
   `w_main_world.xen` modificado deixa tela preta e os 12 stringtables chegam à logo
   Namco; auditoria AVX do executável
@@ -263,7 +296,11 @@ existir, o launcher passa a usar a pasta local e grava isso no INI.
   byte a byte offline (4 tabelas repactadas, 1.985 ocorrências); retomada por cache e
   tratamento de HTTP 429 testados.
 - **Não verificado**: clique físico com mouse real (a sessão estava em outro app
-  fullscreen; os testes usaram mensagens equivalentes), validação do overlay de tradução
+  fullscreen; os testes usaram mensagens equivalentes), inicialização do jogo a partir
+  do runtime extraído em `%LOCALAPPDATA%\DeadToRightsRecomp\runtime` (os testes do
+  runtime embutido em 31/12/2026 não abriram o jogo; os arquivos são idênticos aos do
+  runtime externo, exceto o TOML, que no cache é o perfil limpo de `config/`),
+  validação do overlay de tradução
   em gameplay (o overlay estrito completo quebrou a inicialização em teste de boot;
   os 12 stringtables restantes não foram testados além da logo), validação do modo
   `--repack` em gameplay e qualidade/revisão da tradução automática; a tradução do jogo

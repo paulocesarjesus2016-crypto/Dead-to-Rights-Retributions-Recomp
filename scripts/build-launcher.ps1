@@ -49,7 +49,7 @@ $rc = Find-Tool -Explicit $Windres -Name 'windres'
 $binDir = Split-Path -Parent $cxx
 $env:PATH = "$binDir;$env:PATH"
 
-foreach ($asset in @('app.ico', 'art\base.png', 'art\trophies.png', 'data\trofeus_ptbr.tsv', 'app.manifest', 'resources.rc')) {
+foreach ($asset in @('app.ico', 'art\base.png', 'art\trophies.png', 'data\trofeus_ptbr.tsv', 'app.manifest', 'resources.rc', 'runtime_embed.tsv')) {
     if (-not (Test-Path -LiteralPath (Join-Path $launcher $asset))) { throw "Recurso ausente: launcher\$asset" }
 }
 
@@ -69,6 +69,41 @@ Write-Host '[launcher] windres resources.rc'
 $code = Invoke-Tool -Exe $rc -Arguments @('-I', $launcher, '--input', (Join-Path $launcher 'resources.rc'), '--output', $resObj, '--output-format=coff')
 if ($code -ne 0) { throw "Falha ao compilar launcher\resources.rc (exit=$code)" }
 $objects += $resObj
+
+# Runtime embutido (exe compilado do jogo + DLLs + TOML): opcional; so entra quando os
+# arquivos existem em out\build\win-amd64\Release (o TOML limpo vem de config).
+$embedTsv = Join-Path $launcher 'runtime_embed.tsv'
+$embedLines = @()
+$embedMissing = @()
+foreach ($line in Get-Content -LiteralPath $embedTsv -Encoding UTF8) {
+    $t = $line.Trim()
+    if (-not $t -or $t.StartsWith('#')) { continue }
+    $parts = $t.Split('|', 2)
+    if ($parts.Count -ne 2) { continue }
+    $id = $parts[0].Trim()
+    $name = $parts[1].Trim()
+    if ($name -ieq 'DeadToRightsRecomp.toml') {
+        $src = Join-Path $root 'config\DeadToRightsRecomp.toml'
+    } else {
+        $src = Join-Path $root ('out\build\win-amd64\Release\' + $name)
+    }
+    if (-not (Test-Path -LiteralPath $src)) { $embedMissing += $name; continue }
+    $embedLines += ('{0} RCDATA "{1}"' -f $id, ((Resolve-Path -LiteralPath $src).Path -replace '\\', '/'))
+}
+if ($embedMissing.Count -eq 0 -and $embedLines.Count -gt 0) {
+    Write-Host ("[launcher] runtime embutido: {0} arquivos" -f $embedLines.Count)
+    $embedRc = Join-Path $build 'runtime_embed.rc'
+    $manifestPath = (Resolve-Path -LiteralPath $embedTsv).Path -replace '\\', '/'
+    $content = @('// Gerado por scripts\build-launcher.ps1 (nao versionar)',
+                 ('105 RCDATA "{0}"' -f $manifestPath)) + $embedLines
+    Set-Content -LiteralPath $embedRc -Value $content -Encoding ASCII
+    $embedObj = Join-Path $build 'runtime_embed.res.o'
+    $code = Invoke-Tool -Exe $rc -Arguments @('-I', $launcher, '--input', $embedRc, '--output', $embedObj, '--output-format=coff')
+    if ($code -ne 0) { throw "Falha ao compilar runtime_embed.rc (exit=$code)" }
+    $objects += $embedObj
+} else {
+    Write-Host ("[launcher] runtime embutido: ausente ({0}); launcher sem runtime embutido" -f ($embedMissing -join ', '))
+}
 
 # O gcc do MinGW-w64 injeta automaticamente um default-manifest.o (manifest ID 1) em todo link.
 # Como o nosso resources.rc já traz o manifesto (ID 1, com Common Controls 6 e DPI), os dois brigariam

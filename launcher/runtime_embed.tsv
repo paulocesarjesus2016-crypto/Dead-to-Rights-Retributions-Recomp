@@ -1,0 +1,25 @@
+# Runtime embutido no launcher (id|arquivo). Gerado por scripts\build-launcher.ps1
+# a partir de out\build\win-amd64\Release (o TOML vem de config\DeadToRightsRecomp.toml).
+# O proprio TSV vira o recurso RCDATA 105; os arquivos usam os ids abaixo.
+201|DeadToRightsRecomp.exe
+202|DeadToRightsRecomp.toml
+203|rexapp.dll
+204|rexapu-sdl3.dll
+205|rexapu.dll
+206|rexbase.dll
+207|rexfilesystem.dll
+208|rexgpu-xenos-d3d12.dll
+209|rexgpu-xenos-null.dll
+210|rexgpu-xenos-vulkan.dll
+211|rexgpu.dll
+212|rexhid-sdl3.dll
+213|rexhid-xinput.dll
+214|rexhid.dll
+215|rexkernel.dll
+216|rexppc.dll
+217|rexui-sdl3.dll
+218|rexui.dll
+219|rexxam.dll
+220|rexxbdm.dll
+221|SDL3.dll
+222|TracyClient.dll

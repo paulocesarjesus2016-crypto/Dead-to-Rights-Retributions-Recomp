@@ -27,8 +27,14 @@
 
 namespace gd = Gdiplus;
 
-// Recursos embutidos (resources.rc)
-enum : int { kResIcon = 101, kResBase = 102, kResTrophies = 103, kResTrophiesTsv = 104 };
+// Recursos embutidos (resources.rc + runtime_embed.rc gerado no build)
+enum : int {
+  kResIcon = 101,
+  kResBase = 102,
+  kResTrophies = 103,
+  kResTrophiesTsv = 104,
+  kResRuntimeManifest = 105
+};
 
 // Geometria logica (mockup 1344x756)
 static const float CW = 1344.0f;
@@ -189,6 +195,9 @@ bool fileExists(const std::wstring& path);
 std::vector<uint8_t> loadResourceBytes(int id);
 bool openWithShell(const std::wstring& path, const std::wstring& params = L"");
 std::wstring exePathOfSelf();
+bool hasEmbeddedRuntime();
+std::wstring embeddedRuntimeDir();
+bool ensureEmbeddedRuntime(const std::wstring& dir, std::wstring* errPath = nullptr);
 
 // TOML (core.cpp)
 struct TomlFile {

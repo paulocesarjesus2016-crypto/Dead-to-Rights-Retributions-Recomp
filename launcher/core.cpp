@@ -150,6 +150,120 @@ std::vector<uint8_t> loadResourceBytes(int id) {
   return out;
 }
 
+bool hasEmbeddedRuntime() {
+  return FindResourceW(g_inst, MAKEINTRESOURCEW(kResRuntimeManifest), RT_RCDATA) != nullptr;
+}
+
+std::wstring embeddedRuntimeDir() {
+  wchar_t buf[MAX_PATH] = {};
+  DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+  std::wstring base;
+  if (n > 0 && n < MAX_PATH) {
+    base.assign(buf, n);
+  } else {
+    wchar_t folder[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, nullptr, 0,
+                                   folder)))
+      base = folder;
+  }
+  if (base.empty()) {
+    wchar_t tmp[MAX_PATH] = {};
+    DWORD m = GetTempPathW(MAX_PATH, tmp);
+    if (m > 0 && m < MAX_PATH) base.assign(tmp, m);
+  }
+  while (!base.empty() && (base.back() == L'\\' || base.back() == L'/')) base.pop_back();
+  return base + L"\\DeadToRightsRecomp\\runtime";
+}
+
+static bool writeResourceFile(int id, const std::wstring& path) {
+  HRSRC r = FindResourceW(g_inst, MAKEINTRESOURCEW(id), RT_RCDATA);
+  if (!r) return false;
+  DWORD sz = SizeofResource(g_inst, r);
+  HGLOBAL h = LoadResource(g_inst, r);
+  const uint8_t* p = h ? (const uint8_t*)LockResource(h) : nullptr;
+  if (!p) return false;
+  std::wstring tmp = path + L".tmp";
+  HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                         nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  size_t total = 0;
+  bool ok = true;
+  while (total < sz) {
+    DWORD chunk = (DWORD)std::min<size_t>(sz - total, 4u << 20);
+    DWORD wr = 0;
+    if (!WriteFile(f, p + total, chunk, &wr, nullptr) || wr == 0) {
+      ok = false;
+      break;
+    }
+    total += wr;
+  }
+  CloseHandle(f);
+  if (!ok) {
+    DeleteFileW(tmp.c_str());
+    return false;
+  }
+  if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileW(tmp.c_str());
+    return false;
+  }
+  return true;
+}
+
+bool ensureEmbeddedRuntime(const std::wstring& dir, std::wstring* errPath) {
+  if (!hasEmbeddedRuntime()) return true;
+  int rc = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+  DWORD attr = GetFileAttributesW(dir.c_str());
+  if ((rc != ERROR_SUCCESS && rc != ERROR_ALREADY_EXISTS && rc != ERROR_FILE_EXISTS) ||
+      attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+    if (errPath) *errPath = dir;
+    return false;
+  }
+  std::vector<uint8_t> raw = loadResourceBytes(kResRuntimeManifest);
+  if (raw.empty()) {
+    if (errPath) *errPath = L"manifesto";
+    return false;
+  }
+  std::wstring text = fromUtf8(std::string(raw.begin(), raw.end()));
+  size_t start = 0;
+  while (start < text.size()) {
+    size_t pos = text.find(L'\n', start);
+    std::wstring line = text.substr(start, pos == std::wstring::npos ? std::wstring::npos : pos - start);
+    if (pos == std::wstring::npos) start = text.size();
+    else start = pos + 1;
+    line = trimWs(line);
+    if (line.empty() || line[0] == L'#') continue;
+    size_t bar = line.find(L'|');
+    if (bar == std::wstring::npos) continue;
+    int id = _wtoi(trimWs(line.substr(0, bar)).c_str());
+    std::wstring name = trimWs(line.substr(bar + 1));
+    if (id <= 0 || name.empty() || name == L"." || name == L".." ||
+        name.find_first_of(L"\\/:") != std::wstring::npos) {
+      if (errPath) *errPath = name;
+      return false;
+    }
+    HRSRC r = FindResourceW(g_inst, MAKEINTRESOURCEW(id), RT_RCDATA);
+    if (!r) {
+      if (errPath) *errPath = name;
+      return false;
+    }
+    DWORD sz = SizeofResource(g_inst, r);
+    std::wstring path = dir + L"\\" + name;
+    if (fileExists(path)) {
+      // O TOML guarda as configuracoes do jogador: nunca sobrescrever.
+      if (_wcsicmp(name.c_str(), L"DeadToRightsRecomp.toml") == 0) continue;
+      WIN32_FILE_ATTRIBUTE_DATA fad{};
+      if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
+          fad.nFileSizeHigh == 0 && fad.nFileSizeLow == sz)
+        continue;
+    }
+    if (!writeResourceFile(id, path)) {
+      if (errPath) *errPath = path;
+      return false;
+    }
+  }
+  return true;
+}
+
 bool openWithShell(const std::wstring& path, const std::wstring& params) {
   HINSTANCE r = ShellExecuteW(nullptr, L"open", path.c_str(), params.empty() ? nullptr : params.c_str(),
                               nullptr, SW_SHOWNORMAL);

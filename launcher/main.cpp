@@ -27,12 +27,32 @@ std::wstring parentDirOf(const std::wstring& path) {
   return p == std::wstring::npos ? std::wstring() : path.substr(0, p);
 }
 
-// Dados originais do jogo: aceita <raiz>\game\Default.xex (layout do projeto)
-// ou Default.xex na propria raiz (pasta portatil onde a pessoa coloca o jogo).
+// Dados originais do jogo: aceita <raiz>\game\Default.xex (layout do projeto),
+// Default.xex na propria raiz ou uma subpasta imediata com Default.xex
+// (ex.: <raiz>\Dead to Rights Retribution\Default.xex).
 std::wstring gameDataRootFor(const std::wstring& root) {
   if (root.empty()) return L"";
   if (fileExists(root + L"\\game\\Default.xex")) return root + L"\\game";
   if (fileExists(root + L"\\Default.xex")) return root;
+  std::wstring preferred = root + L"\\Dead to Rights Retribution";
+  if (fileExists(preferred + L"\\Default.xex")) return preferred;
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW((root + L"\\*").c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    std::wstring found;
+    do {
+      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+      std::wstring name = fd.cFileName;
+      if (name == L"." || name == L"..") continue;
+      std::wstring cand = root + L"\\" + name;
+      if (fileExists(cand + L"\\Default.xex")) {
+        found = cand;
+        break;
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (!found.empty()) return found;
+  }
   return L"";
 }
 
@@ -291,8 +311,21 @@ void applyRootPaths(const std::wstring& root) {
   g_gameDir = g_rootDir + L"\\out\\build\\win-amd64\\Release";
   g_gameExe = g_gameDir + L"\\DeadToRightsRecomp.exe";
   g_tomlPath = g_gameDir + L"\\DeadToRightsRecomp.toml";
+  if (!root.empty() && !fileExists(g_gameExe) && hasEmbeddedRuntime()) {
+    g_gameDir = embeddedRuntimeDir();
+    g_gameExe = g_gameDir + L"\\DeadToRightsRecomp.exe";
+    g_tomlPath = g_gameDir + L"\\DeadToRightsRecomp.toml";
+  }
   g_overlayDir = g_rootDir + L"\\traducao_ptbr";
   g_overlayToml = g_tomlPath;
+}
+
+// Extrai o runtime embutido para %LOCALAPPDATA%\DeadToRightsRecomp\runtime
+// quando nao existe o runtime externo em out\build\win-amd64\Release.
+bool prepareEmbeddedRuntimeIfNeeded() {
+  if (!hasEmbeddedRuntime()) return true;
+  if (g_gameDir != embeddedRuntimeDir()) return true;
+  return ensureEmbeddedRuntime(g_gameDir, nullptr);
 }
 
 // Aceita a pasta do projeto, a pasta Release, a pasta do jogo ou uma pasta vizinha:
@@ -340,8 +373,8 @@ std::wstring pickRootFolder() {
   HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   BROWSEINFOW bi{};
   bi.hwndOwner = g_hwnd;
-  bi.lpszTitle = L"Selecione a pasta do jogo (com game\\Default.xex) ou do projeto "
-                 L"DeadToRightsRecomp (com out\\build\\win-amd64\\Release)";
+  bi.lpszTitle = L"Selecione a pasta do jogo (com Default.xex, em game\\ ou subpasta) "
+                 L"ou do projeto DeadToRightsRecomp (com out\\build\\win-amd64\\Release)";
   bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
   PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
   std::wstring out;
@@ -361,6 +394,7 @@ bool locateProjectInteractive() {
     std::wstring root = normalizeRoot(picked);
     if (!root.empty()) {
       applyRootPaths(root);
+      prepareEmbeddedRuntimeIfNeeded();
       g_iniRoot = root;
       g_projectFound = true;
       saveIni();
@@ -369,7 +403,7 @@ bool locateProjectInteractive() {
     }
     MessageBoxW(g_hwnd,
                 (L"A pasta escolhida n\u00e3o cont\u00e9m o jogo:\n" + picked + L"\n\n"
-                 L"Escolha a pasta que tem game\\Default.xex (arquivos originais do jogo) "
+                 L"Escolha a pasta que tem Default.xex (arquivos originais do jogo) "
                  L"ou out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe.").c_str(),
                 L"Dead to Rights: Retribution \u2014 Recomp PC", MB_OK | MB_ICONWARNING);
   }
@@ -387,6 +421,14 @@ void launchGame() {
       loadSettings();
     } else if (!locateProjectInteractive()) {
       g_status = L"Jogo n\u00e3o encontrado. Use Selecionar jogo para escolher a pasta.";
+      MessageBeep(MB_ICONWARNING);
+      return;
+    }
+  }
+  if (!fileExists(g_gameExe) && hasEmbeddedRuntime()) {
+    applyRootPaths(g_rootDir);
+    if (!prepareEmbeddedRuntimeIfNeeded()) {
+      g_status = L"Falha ao extrair o jogo embutido.";
       MessageBeep(MB_ICONWARNING);
       return;
     }
@@ -493,7 +535,10 @@ void doAction(int action) {
     }
     case A_SelectGame:
       if (locateProjectInteractive()) {
-        if (!fileExists(g_gameExe)) {
+        if (!fileExists(g_gameExe) && hasEmbeddedRuntime() &&
+            g_gameDir == embeddedRuntimeDir()) {
+          g_status = L"Falha ao extrair o jogo embutido.";
+        } else if (!fileExists(g_gameExe)) {
           g_status = L"Jogo identificado, mas falta o execut\u00e1vel compilado.";
         } else if (gameDataRootFor(g_rootDir).empty()) {
           g_status = L"Coloque os arquivos do jogo em game\\ (falta Default.xex).";
@@ -743,7 +788,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   loadIni();
   // Prioridade: pasta local com jogo + executavel (portatil) > pasta salva no INI >
   // pasta local encontrada > busca nos discos fixos.
-  bool localReady = localFound && fileExists(localRoot + L"\\out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe") &&
+  bool localReady = localFound &&
+                    (fileExists(localRoot + L"\\out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe") ||
+                     hasEmbeddedRuntime()) &&
                     !gameDataRootFor(localRoot).empty();
   if (localReady) {
     applyRootPaths(localRoot);
@@ -774,11 +821,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       }
     }
   }
+  applyRootPaths(g_rootDir);
+  // So extrai o runtime embutido quando ha um projeto/jogo identificado.
+  bool embeddedOk = !g_projectFound || prepareEmbeddedRuntimeIfNeeded();
   loadSettings();
   buildUnlockWav();
   loadAssets();
   if (!g_projectFound) {
     g_status = L"Jogo n\u00e3o encontrado. Use Selecionar jogo para escolher a pasta.";
+  } else if (!embeddedOk) {
+    g_status = L"Falha ao extrair o jogo embutido.";
   } else if (!fileExists(g_gameExe)) {
     g_status = !gameDataRootFor(g_rootDir).empty()
                    ? L"Jogo identificado, mas falta o execut\u00e1vel compilado."
