@@ -50,15 +50,15 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
   `out\build\win-amd64\Release\DeadToRightsRecomp.exe` existir ao lado do jogo, ele é
   usado e nada é extraído.
 - **Overlay de tradução embutido**: o launcher também empacota os 13 `.xen` do overlay
-  PT-BR (IDs 301–313, manifesto `overlay_embed.tsv` no ID 106; 684.896 bytes no total).
+  PT-BR (IDs 301–313, manifesto `overlay_embed.tsv` no ID 106; 789.552 bytes no total).
   Ao identificar a raiz do jogo, o launcher extrai/atualiza os arquivos em
   `<raiz>\traducao_ptbr\Packages\us` (compara o conteúdo; só regrava se ausente ou
   diferente) e grava `title.game_vfs_overlay = "<raiz>\\traducao_ptbr"` no TOML na
   primeira execução, deixando o overlay **ativo por padrão**. O botão **Ativar overlay ao
   iniciar o jogo** liga/desliga e persiste a escolha em `DeadToRightsLauncher.ini`
   (`[prefs] overlay=0/1`); com `overlay=0` o launcher não reativa o overlay. Launcher
-  final: **86.508.144 bytes**, SHA-256
-  `aaf45a220aa9ea6e7889d89f69422d8cd9af491fe2ccc73607daf98780914701`.
+  final: **86.613.104 bytes**, SHA-256
+  `ca51a083bf12fb8decad504413aae3f9f06e9a6148207e2a004440e9fafac33f`.
 - **Idioma base do jogo**: o launcher fixa `runtime.kernel.user_language = 1` (English,
   pacote `Packages\us`) no TOML do runtime e migra automaticamente TOMLs antigos com
   `user_language = 9` (ou `0`) ao abrir. O jogo original só traz os pacotes `e/f/it/uk/us`;
@@ -108,7 +108,7 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
 | --- | --- |
 | Launcher (UI, mensagens, abas) | 100% em PT-BR |
 | 50 troféus (nomes, descrições, ícones) | 100% em PT-BR |
-| Textos do jogo (`tools/traduzir_ptbr.py`) | **Parcial por estrutura, ativa por padrão**: 1.410 das 3.803 strings traduzidas cabem no slot original (1.362 do tradutor automático + 48 traduções curtas manuais em `PT_MANUAIS`, incluindo os rótulos do menu principal); 1.782 ocorrências em 13 arquivos, overlay embutido no launcher; 1.979 ficam em inglês por não caberem no slot e 414 são idênticas |
+| Textos do jogo (`tools/traduzir_ptbr.py`) | **Completa por realocação (modo total), ativa por padrão**: 3.803 strings elegíveis traduzidas/revisadas; 4.250 ocorrências traduzidas em 13 arquivos (84,9% dos 5.009 registros com texto); pool único de 3.971 strings; 423 idênticas ao original (créditos, nomes próprios e palavras iguais em PT/EN) e 24 ignoradas sem letras/chaves literais; dublagem/áudio permanece em inglês |
 
 O script `tools/traduzir_ptbr.py` (Python 3, somente biblioteca padrão):
 
@@ -122,22 +122,29 @@ O script `tools/traduzir_ptbr.py` (Python 3, somente biblioteca padrão):
    strings com quebra de linha ou longas vão em requisição própria). Usa cache em
    `tools/.cache/traducao_ptbr.json`, remove `U+200B` e mascara os glifos
    `U+E000..U+E0FF` como `{G0}`..`{G255}` (validados na volta).
-4. Aplica a tradução **in-place estrita** por padrão, somente quando o texto em PT-BR
-   cabe no mesmo slot UTF-16 do original (atualiza `len` do registro e preenche o resto
-   do slot com zeros). Textos de UI que o tradutor automático deixa longos demais têm
-   tradução manual curta em `PT_MANUAIS` (com precedência sobre o cache; 48 textos, como
-   os rótulos do menu principal, diálogos de save e botões comuns); os demais textos que
-   não cabem permanecem em inglês.
-   - `--repack` (experimental, opt-in): repactua o pool de strings de cada tabela dentro
-     da mesma região (atualiza `f0`/`f1` dos registros e reaproveita o NUL das strings
-     vizinhas para registros vazios), aplicando também traduções maiores que o slot.
-5. Recompacta apenas o stream zlib 1 (nível 9), atualiza o tamanho comprimido no
-   cabeçalho e **recalcula o padding de zeros para alinhar o início do stream 2 e o fim
-   do arquivo a 16 bytes**, como em todos os 27 `.xen` originais. O stream 2 comprimido é
-   copiado byte a byte; só o padding muda de tamanho quando `comp1` muda. Reconstruir os
-   27 originais sem alterações com essa rotina reproduz os arquivos byte a byte.
+4. Aplica a tradução no **modo total** (padrão): todos os registros traduzidos (`ok` e
+   `nao_cabe`, inclusive os que caberiam no slot original) passam a apontar (`f0`/`f1`) para
+   um **novo pool UTF-16BE anexado ao fim do blob descompactado do stream 1**, alinhado a
+   16 bytes e deduplicado por texto traduzido dentro de cada arquivo. O blob original fica
+   intacto; só `f0`/`f1` dos registros traduzidos mudam, e os campos `hash`/`f5` são
+   preservados. `PT_MANUAIS` tem 508 entradas de override (menus, HUD, tutoriais, combate e
+   glossário) com precedência sobre o cache; preserva glifos `{G0}`..`{G255}` e espaços nas
+   pontas.
+   - `--in-place` (alternativa): aplica só o que cabe no slot UTF-16 original, sem ampliar o
+     pool; os demais textos ficam em inglês.
+   - `--repack` (alternativa experimental): repactua o pool dentro da mesma região (atualiza
+     `f0`/`f1` e reaproveita o NUL de strings vizinhas para registros vazios).
+5. Recompacta apenas o stream zlib 1 (nível 9), atualiza no cabeçalho o tamanho comprimido
+   **`comp1` (0x140) e o tamanho descompactado `uncomp1` (0x144)** e **recalcula o padding
+   de zeros para alinhar o início do stream 2 e o fim do arquivo a 16 bytes**, como em
+   todos os 27 `.xen` originais. No jogo recompilado, `sub_82779958`/`sub_82781480`/
+   `sub_8277FFB0`/`sub_8277F580` leem esses tamanhos dinamicamente, então o blob maior é
+   aceito sem mudar nenhum outro campo do cabeçalho. O stream 2 comprimido é copiado byte a
+   byte; só o padding muda de tamanho quando `comp1` muda. Reconstruir os 27 originais sem
+   alterações com essa rotina reproduz os arquivos byte a byte.
 6. Grava somente os `.xen` modificados em `traducao_ptbr/Packages/us/` e o relatório
-   `traducao_ptbr/relatorio_ptbr.json`.
+   `traducao_ptbr/relatorio_ptbr.json` (com `modo_aplicacao = "total"`, `aplicacao`,
+   `pool_strings_unicas`, `pool_reuso` e tamanhos de stream por arquivo).
 
 Como gerar e ativar:
 
@@ -145,7 +152,7 @@ Como gerar e ativar:
 python -X utf8 tools\traduzir_ptbr.py                  # Google Translate (padrao)
 python -X utf8 tools\traduzir_ptbr.py --backend bing   # Bing (fallback; usado no overlay atual)
 # opcoes: --offline (so cache), --dry-run (estatisticas), --workers N, --max-retries N,
-#         --no-batch, --repack (experimental), --out PASTA
+#         --no-batch, --in-place (estrito antigo), --repack (experimental), --out PASTA
 ```
 
 O launcher já traz o overlay embutido: extrai os 13 `.xen` para
@@ -182,24 +189,41 @@ reativa sozinho.
 > `out\build\win-amd64\Release` e o `config/` foram atualizados para 1. O teste em jogo
 > com o valor 1 ainda depende do usuário (a ordem vigente aqui é não abrir o jogo).
 
-**Status real da tradução do jogo:** parcial e não validada em gameplay. As 3.803
-strings elegíveis foram traduzidas (3.801 chaves distintas no cache, 0 sem tradução):
-**1.410 cabem no slot original** (1.362 do tradutor automático + 48 traduções curtas
-manuais em `PT_MANUAIS`; 1.782 ocorrências em 13 arquivos = 35,6% dos 5.009 registros com
-texto), 414 são idênticas ao inglês (nomes próprios etc.) e **1.979 não cabem** no slot
-(tradução mais longa que o original) e permanecem em inglês. Os overrides manuais cobrem
-os rótulos do menu principal e da tela de save (`Novo Jogo`, `Capítulos`, `Extras`,
-`Opções`, `Conteúdo para Baixar`, `Cancelar`, `Não foi possível carregar o save do
-jogo.`, entre outros), com precedência sobre o cache e preservando os glifos da área
-privada e os espaços nas pontas. O overlay estrito foi validado byte a byte (slots,
-`len`, cabeçalho, stream 2 byte a byte, padding e cauda alinhados a 16), e
-`game/Packages/us` não foi alterado. A tradução foi obtida via **Bing Translator**
-(`--backend bing`, 3.268 strings em 315 tarefas, 0 falhas, ~320 s) porque o Google
-Translate bloqueou as requisições com **HTTP 429** durante a geração; a qualidade da
-tradução automática não foi revisada. O modo experimental `--repack` eleva a cobertura
-para **2.154 ocorrências** (+372, +20,9%) repactuando 5 tabelas (722 strings únicas;
-14 sem espaço), com validação estrutural offline OK, mas **não foi validado em gameplay**
-e não é o overlay ativado por padrão.
+**Status real da tradução do jogo:** completa por realocação (modo total), revisada e
+ainda **não validada em gameplay** (a ordem vigente nesta máquina é não abrir o jogo; o
+usuário tem testado). As 3.803 strings elegíveis estão traduzidas (3.801 chaves distintas
+no cache, 0 sem tradução; 508 overrides em `PT_MANUAIS`): **4.250 ocorrências traduzidas
+em 13 arquivos = 84,9% dos 5.009 registros com texto** — 1.695 realocações de textos que
+cabiam no slot e 2.555 de textos que não cabiam, num **pool único de 3.971 strings**
+(279 reusos por deduplicação). As 423 strings restantes idênticas ao original são créditos,
+nomes próprios e palavras iguais em PT/EN (`Tutorial`, `Extras`, `Visual`, `Bronze`,
+`TOTAL:` etc.); as 24 ignoradas não têm letras ou usam chaves literais.
+
+A revisão manual aplicou um glossário único em menus, HUD, tutoriais, objetivos,
+legendas e textos de conceito: cão `Shadow` (não "Sombra"), gangue `União` (não
+"Sindicato"), `Tríade`/`Tríades` (não "Triad"), sobrenome `Slate` (não "Ardósia"),
+`Torre Temple`/`Cobertura de Temple`/`Guarda de Temple` (não "Templo"), `Agarrão`/`Agarrar`
+(Clinch), `Finalização`/`Finalizações` (Takedown), `Esquiva`/`Esquivar` (Dash), `Abate
+Silencioso` (Silent Kill), `Esgueirar`/`Furtividade` (Sneak), `Cobertura` (Cover, não
+"Capa"), `Arremessar` (Throw, não "Jogar"), `Modo Foco`, `Contra-ataque`, `Quebra de
+Guarda`, `Bloqueio`, `helicóptero de ataque` (Gunship), `Base Alpha GAC`, `Cais 765`,
+`Chinatown`, `Bar do Phillie`, `Preacherman`, `LOCUTOR GAC` e títulos de fases em PT
+(`Fora dos Trilhos`, `Fim da Linha`, `Sete Seis Cinco`, `Renovação Urbana`, `Expiação`,
+`História Moldura`, `O Jeito Antigo`, `Quebra-Greves`, `Boxe com Shadow`, `Retribuição`).
+Tags de falante e erros de gênero/concordância foram normalizados (`POLICIAL n`, `TRÍADE n`,
+`UNIÃO n`, `FAITH`, `PARAMÉDICO`, `BRIGÃO`, `LOCUTOR GAC`, `TEMPLE (rádio)` etc.).
+
+O overlay total foi validado estruturalmente offline: os 27 `.xen` originais reconstruídos
+sem mudanças ficam byte a byte idênticos; nos 13 arquivos do overlay o cabeçalho difere
+apenas em `0x140..0x147` (`comp1`/`uncomp1`), o stream 2 comprimido e o blob original fora
+de `f0`/`f1` ficam intactos, o pool é sequencial/deduplicado e o padding é de zeros. O
+overlay tem **789.552 bytes** no total; o `w_main_world.xen` passa de 535.840 para 572.432
+bytes (blob 4.003.220 → 4.164.800; `comp1` 398.363 → 434.955). `game/Packages/us` não foi
+alterado. **A dublagem/áudio continua em inglês** (o jogo não traz pacote de áudio PT-BR);
+menus, HUD, objetivos, tutoriais, legendas e textos estão em PT-BR. O modo total depende
+da leitura dinâmica de `comp1`/`uncomp1` pelo jogo recompilado (confirmada estaticamente),
+mas o boot/uso em jogo ainda não foi testado; se algo falhar, a aba **Tradução** permite
+desligar o overlay, ou regerar com `--in-place`.
 
 ## Estrutura do repositório
 
@@ -342,7 +366,7 @@ overlay, e TOMLs antigos com `user_language = 9` são migrados para 1 na abertur
   com o overlay alinhado (log `DeadToRightsRecomp_003.log`, 14:36:19–14:36:48): o boot
   chegou ao menu principal, sem tela preta e sem aviso de overlay, mas em inglês — o que
   levou ao diagnóstico do idioma.
-- **Correção do idioma e overrides do menu (31/12/2026, sem abrir o jogo):** novo build
+- **Correção do idioma e overrides do menu (31/12/2026, sem abrir o jogo; build anterior ao modo total, hoje superado):** novo build
   gerou launcher de **86.508.144 bytes** (SHA-256
   `aaf45a220aa9ea6e7889d89f69422d8cd9af491fe2ccc73607daf98780914701`), com o TOML embutido
   (ID 202) trazendo `user_language = 1` e os 13 `.xen` novos (684.896 bytes no total)
@@ -363,19 +387,34 @@ overlay, e TOMLs antigos com `user_language = 9` são migrados para 1 na abertur
   byte com o repositório; a aba Tradução foi conferida por captura da janela (layout e
   textos sem corte); em todos esses testes `jogo_aberto=False`.
 - **Ferramenta de tradução (verificado offline):** execução online via Bing (3.268
-  strings, 0 falhas, cache completo com 3.801 chaves); geração com `--offline` (0 sem
-  tradução; 1.410 cabem no slot, 1.782 ocorrências em 13 arquivos); 48 overrides manuais
-  em `PT_MANUAIS` (54 ocorrências, incluindo `Novo Jogo`, `Capítulos`, `Extras`,
-  `Opções`, `Conteúdo para Baixar`, `Cancelar` e a mensagem de erro de save); roundtrip
-  sem mudanças OK nos 27 `.xen` reais; `--repack` experimental revalidado offline (2.154
-  ocorrências, +372; 5 tabelas repactadas, 722 strings únicas); retomada por cache e
-  tratamento de HTTP 429 testados.
+  strings, 0 falhas, cache completo com 3.801 chaves); geração com `--offline` no modo
+  total (0 strings sem tradução; 4.250 ocorrências em 13 arquivos; pool de 3.971 strings
+  únicas, 279 reusos; 1.695 realocações de textos que cabiam e 2.555 de textos que não
+  cabiam); 508 overrides manuais em `PT_MANUAIS` (menus, HUD, tutoriais, combate e
+  glossário); roundtrip sem mudanças OK nos 27 `.xen` reais; modos `--in-place` e
+  `--repack` preservados como alternativas; retomada por cache e tratamento de HTTP 429
+  testados.
+- **Tradução total e revisão (31/12/2026, sem abrir o jogo):** `py_compile` OK;
+  roundtrip sem mudanças byte a byte idêntico nos 27 `.xen` reais; geração `--offline` do
+  overlay total em `traducao_ptbr/` (13 arquivos, 789.552 bytes, 4.250 ocorrências, pool
+  de 3.971 strings únicas, 279 reusos) validada pelo verificador estrutural
+  (`verify_total.py`): modo `total`, `game/Packages/us` intacto, cabeçalho só difere em
+  `0x140..0x147`, stream 2 byte a byte, blob original/`hash`/`f5` preservados, pool
+  seqüencial/deduplicado, cauda de zeros e somas do relatório conferidas; `w_main_world.xen`
+  com stream 2 realinhado (572.432 bytes, stream 2 em `0x6A4A0`, múltiplo de 16). Revisão manual do cache e
+  de `PT_MANUAIS` (508 overrides): termos/gênero/tags/títulos de fases corrigidos, 0 chaves
+  sem tradução. Launcher reconstruído (EXIT=0) com o overlay novo: **86.613.104 bytes**,
+  SHA-256 `ca51a083bf12fb8decad504413aae3f9f06e9a6148207e2a004440e9fafac33f`, TOML embutido
+  com `user_language = 1`, 13 recursos `RCDATA` 301–313 idênticos ao overlay do repositório;
+  `test_lang_fix.py` e `test_overlay_launcher.py` passaram (`TODOS_OK`, `jogo_aberto=False`)
+  em pasta temporária e no repositório; launcher e 13 `.xen` do overlay copiados para
+  `Desktop\Nova pasta` (SHA-256 e conteúdo conferidos byte a byte).
 - **Não verificado**: clique físico com mouse real (a sessão estava em outro app
   fullscreen; os testes usaram mensagens equivalentes), inicialização do jogo a partir do
-  runtime extraído em `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`, boot em jogo com
-  `user_language = 1` e com os overrides de menu (`PT_MANUAIS`) — o usuário testou o boot
-  com o overlay alinhado e `user_language = 9`, que chegou ao menu em inglês, e a ordem
-  vigente aqui é não abrir o jogo —, validação do overlay de tradução em gameplay,
-  validação do modo `--repack` em gameplay e qualidade/revisão da tradução automática; a
-  tradução do jogo é parcial por limitação estrutural (1.979 strings traduzidas não cabem
-  no slot e permanecem em inglês; 414 são idênticas).
+  runtime extraído em `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`, **boot em jogo com
+  `user_language = 1` e com o overlay total** (pool realocado e `uncomp1` expandido) — o
+  usuário testou o boot com o overlay alinhado e `user_language = 9`, que chegou ao menu em
+  inglês; depois corrigiu o idioma para 1, mas a ordem vigente aqui é não abrir o jogo —,
+  validação em gameplay do modo total e do `--repack`, e revisão contínua de eventuais
+  textos de diálogo que só aparecem no decorrer do jogo. A dublagem/áudio permanece em
+  inglês porque o jogo não traz pacote de áudio PT-BR.

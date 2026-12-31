@@ -9,27 +9,32 @@ O que faz:
     Translator (--backend bing, fallback quando o Google bloqueia) - em lotes de
     marcadores HTML, com cache em disco, mascara glifos especiais
     (U+E000..U+E0FF -> {G0}..) e remove U+200B;
-  * aplica a traducao NO MESMO SLOT UTF-16 da string original quando ela cabe no
-    orcamento de caracteres original (traducao in-place, sem mover offsets);
-  * recompacta apenas o stream 1 (zlib nivel 9), atualiza o tamanho comprimido no
-    cabecalho e recalcula o padding de zeros para alinhar stream 2 e fim do arquivo
-    a 16 bytes (como em todos os .xen originais), preservando o stream 2 byte a byte;
+  * modo total (padrao): aplica TODAS as traducoes elegiveis. As que cabem no slot
+    UTF-16 original sao gravadas in-place; as que nao cabem vao para um novo pool
+    de strings anexado ao fim do blob descompactado do stream 1, com f0/f1 dos
+    registros atualizados para apontar para ele (realocacao), deduplicando por
+    texto traduzido dentro de cada arquivo. O blob original fica intacto: apenas
+    os cabecalhos dos registros traduzidos e o pool novo mudam;
+  * recompacta apenas o stream 1 (zlib nivel 9), atualiza os tamanhos comprimido
+    (0x140) e descompactado (0x144) no cabecalho e recalcula o padding de zeros
+    para alinhar stream 2 e fim do arquivo a 16 bytes (como em todos os .xen
+    originais), preservando o stream 2 byte a byte;
   * grava somente os .xen modificados em traducao_ptbr/Packages/us/ e um relatorio
     em traducao_ptbr/relatorio_ptbr.json. O diretorio game/ nunca e alterado.
 
-Limitacao conhecida (por design): a traducao e PARCIAL. Textos em portugues costumam
-ser mais longos que os ingleses; os que nao cabem no slot original sao mantidos em
-ingles, exceto um conjunto de textos de UI com traducao manual curta (PT_MANUAIS),
-como os rotulos do menu principal. O modo experimental --repack repactua o pool de
-strings de cada tabela dentro da mesma regiao para aplicar tambem traducoes maiores
-(nao validado em jogo).
+Modos alternativos (para diagnostico):
+  --in-place  in-place estrito: so aplica traducoes que cabem no slot original
+              (as demais permanecem em ingles);
+  --repack    experimental: repactua o pool de cada tabela dentro da mesma regiao
+              para aplicar tambem traducoes maiores (nao validado em jogo).
 
 Uso:
-  python tools/traduzir_ptbr.py                 # traduz (rede) e gera o overlay
+  python tools/traduzir_ptbr.py                 # traduz (rede) e gera o overlay total
   python tools/traduzir_ptbr.py --backend bing  # usa o Bing Translator como tradutor
   python tools/traduzir_ptbr.py --offline       # usa apenas o cache local
   python tools/traduzir_ptbr.py --dry-run       # so calcula estatisticas
-  python tools/traduzir_ptbr.py --offline --repack  # overlay experimental (repack)
+  python tools/traduzir_ptbr.py --offline --in-place  # overlay in-place estrito
+  python tools/traduzir_ptbr.py --offline --repack    # overlay experimental (repack)
   python tools/traduzir_ptbr.py --workers 1 --max-retries 3
 """
 
@@ -69,63 +74,520 @@ USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 GLYPH_RE = re.compile("[\ue000-\ue0ff]")
 TOKEN_RE = re.compile(r"\{\s*G(\d+)\s*\}")
 
-# Traducoes manuais curtas para textos de UI que o tradutor automatico deixa
-# longos demais para o slot original (PT-BR <= EN). A chave e o texto mascarado
-# devolvido por split_edges() (sem U+200B e sem espacos nas pontas). O valor pode
-# usar {G0}..{G255} para os glifos da area privada, como no cache.
+# Traducoes manuais (override do cache) para menus, HUD, tutoriais e termos
+# recorrentes. A chave e o texto mascarado devolvido por split_edges() (sem
+# U+200B e sem espacos nas pontas); tanto chave quanto valor usam {G0}..{G255}
+# para os glifos da area privada, como no cache. O modo total realoca qualquer
+# traducao que nao caiba no slot original.
 PT_MANUAIS = {
-    # Menu principal e dialogos de save (aparecem no boot e na tela de titulo)
-    "New Story": "Novo Jogo",
-    "Chapter Select": "Capítulos",
-    "Downloadable Content": "Conteúdo para Baixar",
-    "Cancel load": "Cancelar",
-    "Unable to load DTR: Retribution game save.": "Não foi possível carregar o save do jogo.",
-    "Checking for downloadable content. Please wait.": "Verificando conteúdo. Aguarde.",
-    "Load successful.": "Jogo carregado.",
-    "No saved games present.": "Nenhum save encontrado.",
-    "Save cancelled.": "Save cancelado.",
-    "Unable to save DTR: Retribution game save.": "Não foi possível salvar o save do jogo.",
-    "Loading DTR: Retribution game save. Please wait.": "Carregando o save do jogo. Aguarde.",
-    "DTR: Retribution game saved.": "Jogo DTR: Retribution salvo.",
+    "New Story": "Nova História",
+    "Chapter Select": "Seleção de Capítulos",
+    "Downloadable Content": "Conteúdo para Download",
+    "Download Content": "Baixar Conteúdo",
+    "Access downloadable content": "Acessar Conteúdo para Download",
+    "Cancel load": "Cancelar carregamento",
+    "Unable to load DTR: Retribution game save.": "Não foi possível carregar o save de DTR: Retribution.",
+    "Checking for downloadable content. Please wait.": "Verificando conteúdo para download. Aguarde.",
+    "Load successful.": "Jogo carregado com sucesso.",
+    "No saved games present.": "Nenhum jogo salvo encontrado.",
+    "Save cancelled.": "Salvamento cancelado.",
+    "Unable to save DTR: Retribution game save.": "Não foi possível salvar o save de DTR: Retribution.",
+    "Loading DTR: Retribution game save. Please wait.": "Carregando o save de DTR: Retribution. Aguarde.",
+    "DTR: Retribution game saved.": "Save de DTR: Retribution salvo.",
     "Create DTR: Retribution game save?": "Criar save de DTR: Retribution?",
+    "Are you sure you want to overwrite DTR: Retribution game save?": "Tem certeza de que deseja sobrescrever o save de DTR: Retribution?",
     "Checking hard disk. Please wait.": "Verificando disco. Aguarde.",
-    # Menus e botoes comuns
-    "Camera Options": "Câmera",
+    "There is not enough free space to save the game. You need to create 800KB of space.": "Não há espaço livre suficiente para salvar o jogo. É preciso liberar 800KB de espaço.",
+    "Proceeding will cancel the autosave feature. Are you sure you want to continue with the autosave disabled?": "Continuar cancelará o salvamento automático. Tem certeza de que deseja continuar com o salvamento automático desativado?",
+    "This game uses an autosave feature. Do you wish to enable the autosave feature?": "Este jogo usa salvamento automático. Deseja ativar o salvamento automático?",
+    "The save file appears to be damaged and cannot be loaded.\n Please use the Xbox Dashboard to delete the damaged save file.": "O arquivo de save parece estar corrompido e não pode ser carregado.\n Use o Painel do Xbox para excluir o arquivo de save corrompido.",
+    "Camera Options": "Opções de Câmera",
     "Gameplay Options": "Opções de Jogo",
-    "New gallery items have been unlocked in the Extras menu.": "Novos itens na galeria Extras.",
+    "Audio / Video Options": "Opções de Áudio/Vídeo",
+    "Audio/Video": "Áudio/Vídeo",
+    "Settings": "Configurações",
+    "Options": "Opções",
+    "Controls": "Controles",
+    "Game Description": "Descrição do Jogo",
+    "New gallery items have been unlocked in the Extras menu.": "Novos itens foram desbloqueados no menu Extras.",
+    "New gallery items unlocked": "Novos itens da galeria desbloqueados",
+    "New Unlocked Item": "Novo Item Desbloqueado",
+    "Trial Mode": "Modo Demo",
     "Trial Mode Enabled": "Modo Demo Ativado",
-    "Resetting Menu System": "Reiniciando Menu",
-    "Start Game": "Começar",
-    "Start Demo": "Ver Demo",
-    "Important": "Atenção",
-    "Evidence locker": "Sala de Provas",
-    "Case files": "Casos",
-    "Start / Stop Playback": "Iniciar / Parar",
-    "Access downloadable content": "Acessar DLC",
-    "Disables Leaderboard ranking.": "Desativa ranking.",
-    "Available only on completed levels.": "Só em fases concluídas.",
-    "Some downloadable content is corrupt and cannot be used.": "Alguns conteúdos estão corrompidos.",
-    "Downloadable content that is being used is missing and will be disabled.":
-        "Conteúdo usado está ausente e será desativado.",
-    "Downloadable content that is being used will be disabled as you have not yet completed this level.":
-        "Conteúdo será desativado: fase não concluída.",
-    "Continue": "Seguir",
-    "Controls": "Comandos",
-    "Settings": "Ajustes",
-    "Main Menu": "Menu",
-    "New Game": "Jogar",
-    "Exit Game": "Sair",
+    "Trial Mode Disabled": "Modo Demo Desativado",
+    "Resetting Menu System": "Reiniciando Sistema de Menu",
+    "Start Game": "Iniciar Jogo",
+    "Start Demo": "Iniciar Demo",
+    "Start New": "Iniciar Novo Jogo",
+    "Start / Stop Playback": "Iniciar / Parar Reprodução",
+    "Continue": "Continuar",
+    "Continue?": "Continuar?",
+    "Continue Game": "Continuar Jogo",
+    "Continue Anyway": "Continuar Mesmo Assim",
+    "Continue without saving": "Continuar sem salvar",
+    "Resume": "Retomar",
+    "Resume Game": "Retomar Jogo",
+    "Resume Saved Game": "Retomar Jogo Salvo",
+    "Restart": "Reiniciar",
+    "Retry": "Tentar Novamente",
+    "Main Menu": "Menu Principal",
+    "Return To Main Menu": "Voltar ao Menu Principal",
+    "New Game": "Novo Jogo",
+    "Exit Game": "Sair do Jogo",
+    "Exit Game?": "Sair do Jogo?",
     "Exit": "Sair",
-    "Pause": "Pausa",
+    "Quit": "Sair",
+    "Save and Quit": "Salvar e Sair",
+    "On": "Ligado",
+    "Off": "Desligado",
+    "Yes": "Sim",
+    "No": "Não",
+    "Cancel": "Cancelar",
+    "Cancel Format": "Cancelar Formatação",
+    "Confirm": "Confirmar",
+    "Back": "Voltar",
+    "Select": "Selecionar",
+    "Reload Checkpoint": "Recarregar Ponto de Controle",
+    "Checkpoint...": "Ponto de Controle...",
+    "This will cause you to lose your progress since the last checkpoint. Are you sure?": "Isso fará você perder o progresso desde o último ponto de controle. Tem certeza?",
+    "Checkpoint Saving!": "Salvando Ponto de Controle!",
+    "Do you wish to perform checkpoint saves? You will lose any current checkpoint information.": "Deseja salvar nos pontos de controle? Você perderá as informações atuais dos pontos de controle.",
+    "Yes, save checkpoints.": "Sim, salvar pontos de controle.",
+    "No, continue without saving.": "Não, continuar sem salvar.",
+    "Are you sure you wish to start a new game? Any current progress will be lost.": "Tem certeza de que deseja iniciar um novo jogo? Todo o progresso atual será perdido.",
+    "Warning!": "Aviso!",
+    "Important": "Importante",
+    "Hint": "Dica",
+    "Next Hint": "Próxima Dica",
+    "All": "Todos",
+    "Limited": "Limitado",
+    "Essential": "Essencial",
+    "Tutorial": "Tutorial",
+    "Extras": "Extras",
+    "Unlockables": "Desbloqueáveis",
+    "Cheats": "Trapaças",
+    "How To Play": "Como Jogar",
+    "Press {G0} To Play": "Pressione {G0} para Jogar",
+    "Press START": "Pressione START",
+    "PRESS START": "PRESSIONE START",
+    "Return To 'Press START'": "Voltar para 'Pressione START'",
+    "A Volatile Games Production": "Uma produção da Volatile Games",
+    "Evidence locker": "Sala de Provas",
+    "Case files": "Arquivos de Casos",
+    "Level Locked": "Nível Bloqueado",
+    "Difficulty": "Dificuldade",
+    "Difficulty (Not Available)": "Dificuldade (Indisponível)",
+    "Select difficulty level:": "Selecione o nível de dificuldade:",
+    "This level has not been completed": "Este nível ainda não foi concluído",
+    "Incomplete": "Incompleto",
+    "Complete": "Concluído",
+    "Failed": "Falhou",
+    "Loading": "Carregando",
+    "Please wait...": "Por favor, aguarde...",
+    "Loading, Please Wait...": "Carregando, por favor aguarde...",
+    "GAME PAUSED": "JOGO PAUSADO",
+    "Game Paused": "Jogo Pausado",
     "Paused": "Pausa",
-    "Resume": "Seguir",
-    "Restart": "Resetar",
-    "Page 4": "Pág. 4",
-    "Page 5": "Pág. 5",
-    "Gun empty": "Sem balas",
-    "Headshots": "Na cabeça",
-    "Fire Rate": "Cadência",
-    "My Score": "Pontos",
+    "Pause": "Pausa",
+    "Settings Unavailable": "Configurações Indisponíveis",
+    "Gamer Profile Changed": "Perfil de Jogador Alterado",
+    "Gamer Profile Required": "Perfil de Jogador Necessário",
+    "Only the host machine can change the game settings.": "Apenas a máquina anfitriã pode alterar as configurações do jogo.",
+    "Only the host user can change the game settings": "Apenas o usuário anfitrião pode alterar as configurações do jogo",
+    "Host Only": "Apenas Anfitrião",
+    "Only the host user can start the game": "Apenas o usuário anfitrião pode iniciar o jogo",
+    "Leave Session?": "Sair da Sessão?",
+    "Leave Lobby?": "Sair do Lobby?",
+    "Are you sure you want to exit the current game session?": "Tem certeza de que deseja sair da sessão de jogo atual?",
+    "Are you sure you want to exit the multiplayer game lobby?": "Tem certeza de que deseja sair do lobby multijogador?",
+    "Accept Invite?": "Aceitar Convite?",
+    "Ignore Invite": "Ignorar Convite",
+    "Cancel Request": "Cancelar Solicitação",
+    "Return to Lobby": "Voltar ao Lobby",
+    "Achievements": "Conquistas",
+    "Achievement Awarded": "Conquista Concedida",
+    "Achievement Strings": "Textos de Conquistas",
+    "Unable to award achievement to {G0}%s{G1}": "Não foi possível conceder a conquista a {G0}%s{G1}",
+    "Leaderboards": "Rankings",
+    "Leaderboard": "Ranking",
+    "Leaderboard 1": "Ranking 1",
+    "Leaderboard 2": "Ranking 2",
+    "Leaderboard Entries": "Entradas do Ranking",
+    "Leaderboard Specific Strings": "Textos Específicos do Ranking",
+    "Leaderboard Example Strings": "Textos de Exemplo do Ranking",
+    "Change Leaderboard": "Alterar Ranking",
+    "Rank": "Classificação",
+    "Gamertag": "Nome de Jogador",
+    "My Score": "Minha Pontuação",
+    "Score": "Pontuação",
+    "Games Played": "Jogos Jogados",
+    "Friends": "Amigos",
+    "Overall": "Geral",
+    "Filter": "Filtro",
+    "Unlock the full game to post your scores onto the Leaderboards": "Desbloqueie o jogo completo para publicar suas pontuações nos rankings",
+    "Unlock Full Game": "Desbloquear Jogo Completo",
+    "Full Game Required": "Jogo Completo Necessário",
+    "Xbox LIVE Marketplace": "Marketplace do Xbox LIVE",
+    "Visit Xbox LIVE Marketplace": "Visitar o Marketplace do Xbox LIVE",
+    "Single Player Only": "Apenas Um Jogador",
+    "Single Player": "Um Jogador",
+    "Multiplayer": "Multijogador",
+    "Local Multiplayer": "Multijogador Local",
+    "Quick Match": "Partida Rápida",
+    "Custom Match": "Partida Personalizada",
+    "Create Match": "Criar Partida",
+    "Ranked Match": "Partida Ranqueada",
+    "Player Match": "Partida de Jogador",
+    "Private Slots": "Vagas Privadas",
+    "Set the number of Private Slots that only your invited friends can join": "Defina o número de vagas privadas que apenas seus amigos convidados podem ocupar",
+    "Match Lobby": "Lobby da Partida",
+    "Game Host": "Anfitrião do Jogo",
+    "Waiting For Player...": "Aguardando Jogador...",
+    "Press {G0} To Start The Match": "Pressione {G0} para Iniciar a Partida",
+    "Only The Host Can Start The Match": "Apenas o Anfitrião Pode Iniciar a Partida",
+    "Post Match Lobby": "Lobby Pós-Partida",
+    "Available Matches": "Partidas Disponíveis",
+    "Refreshing Match List.  Please Wait...": "Atualizando Lista de Partidas. Aguarde...",
+    "Waiting For Match Name...": "Aguardando Nome da Partida...",
+    "Waiting For The Host To Start The Game": "Aguardando o Anfitrião Iniciar o Jogo",
+    "Local Multiplayer Lobby": "Lobby de Multijogador Local",
+    "Press {G0} To Join": "Pressione {G0} para Entrar",
+    "Show Friends List": "Mostrar Lista de Amigos",
+    "Match Settings": "Configurações da Partida",
+    "Gamer Card": "Cartão de Jogador",
+    "Submit Gamer Review": "Enviar Avaliação do Jogador",
+    "Toggle Ready": "Alternar Pronto",
+    "Exit Lobby": "Sair do Lobby",
+    "Refresh List": "Atualizar Lista",
+    "Select Match": "Selecionar Partida",
+    "Ready": "Pronto",
+    "Ready?": "Pronto?",
+    "Toggle": "Alternar",
+    "Ignore": "Ignorar",
+    "Audio Settings": "Configurações de Áudio",
+    "Camera Settings": "Configurações de Câmera",
+    "Alter Volume": "Alterar Volume",
+    "Global Volume": "Volume Global",
+    "SFX Volume": "Volume dos Efeitos Sonoros",
+    "Music Volume": "Volume da Música",
+    "Controller Disconnected": "Controle Desconectado",
+    "Please reconnect controller": "Reconecte o controle",
+    "Please reconnect controller {G0}%d{G1} to continue": "Reconecte o controle {G0}%d{G1} para continuar",
+    "Controller Mapping 1": "Mapeamento do Controle 1",
+    "Controller Mapping 2": "Mapeamento do Controle 2",
+    "Controller Mapping 3": "Mapeamento do Controle 3",
+    "Change Controls": "Alterar Controles",
+    "Enable Camera": "Ativar Câmera",
+    "Show Local Preview": "Mostrar Pré-visualização Local",
+    "Generic Strings": "Textos Genéricos",
+    "Arcade Load Strings": "Textos de Carregamento do Arcade",
+    "Pause Specific Strings": "Textos Específicos de Pausa",
+    "Menu Strings": "Textos de Menu",
+    "Message Dialog Strings": "Textos de Diálogo",
+    "Dialog Confirmation Strings": "Textos de Confirmação",
+    "Controller Strings": "Textos de Controle",
+    "Profile Strings": "Textos de Perfil",
+    "Debug Strings": "Textos de Depuração",
+    "Debug Menu": "Menu de Depuração",
+    "Debug Menu Specific Strings": "Textos Específicos do Menu de Depuração",
+    "Menu Online Lobby Strings": "Textos do Lobby Online",
+    "Menu Button Strings": "Textos dos Botões de Menu",
+    "Controller Mapping Strings": "Textos de Mapeamento do Controle",
+    "Front End Specific Strings": "Textos Específicos do Menu Principal",
+    "Game Upsell Strings": "Textos de Oferta do Jogo",
+    "End Game Upsell Screen 1": "Tela de Oferta de Fim de Jogo 1",
+    "End Game Upsell Screen 2": "Tela de Oferta de Fim de Jogo 2",
+    "In Game Upsell Screen": "Tela de Oferta Durante o Jogo",
+    "Single Player Upsell Screen": "Tela de Oferta para Um Jogador",
+    "Multiplayer Upsell Screen": "Tela de Oferta para Multijogador",
+    "Exit Game Upsell Screen": "Tela de Oferta de Saída do Jogo",
+    "Game Load Hint 1": "Dica de Carregamento 1",
+    "Game Load Hint 2": "Dica de Carregamento 2",
+    "Game Load Hint 3": "Dica de Carregamento 3",
+    "Game Load Hint 4": "Dica de Carregamento 4",
+    "Game Load Hint 5": "Dica de Carregamento 5",
+    "Game Load Hint 6": "Dica de Carregamento 6",
+    "Game Load Hint 7": "Dica de Carregamento 7",
+    "Select 1": "Selecionar 1",
+    "Select 2": "Selecionar 2",
+    "Select 3": "Selecionar 3",
+    "Cancel 1": "Cancelar 1",
+    "Cancel 2": "Cancelar 2",
+    "Cancel 3": "Cancelar 3",
+    "Alt. Select 1": "Selecionar Alternativo 1",
+    "Alt. Select 2": "Selecionar Alternativo 2",
+    "Alt. Select 3": "Selecionar Alternativo 3",
+    "Alt. Cancel 1": "Cancelar Alternativo 1",
+    "Alt. Cancel 2": "Cancelar Alternativo 2",
+    "Alt. Cancel 3": "Cancelar Alternativo 3",
+    "Left Move 1": "Mover para a Esquerda 1",
+    "Left Move 2": "Mover para a Esquerda 2",
+    "Left Move 3": "Mover para a Esquerda 3",
+    "Right Move 1": "Mover para a Direita 1",
+    "Right Move 2": "Mover para a Direita 2",
+    "Right Move 3": "Mover para a Direita 3",
+    "Start 1": "Iniciar 1",
+    "Start 2": "Iniciar 2",
+    "Start 3": "Iniciar 3",
+    "Trigger 1": "Gatilho 1",
+    "Trigger 2": "Gatilho 2",
+    "Trigger 3": "Gatilho 3",
+    "Pull either trigger to 'Take Down' grabbed enemies": "Puxe qualquer gatilho para 'Finalizar' inimigos agarrados",
+    "Hold {G0} to sprint": "Segure {G0} para correr",
+    "Hold {G0} to SPRINT": "Segure {G0} para CORRER",
+    "Shadow only: {G0} Jump": "Só Shadow: {G0} Pular",
+    "Search the hotel to find the stolen evidence!": "Procure no hotel as evidências roubadas!",
+    "Run for cover!": "Corra para se proteger!",
+    "Shadow Attack": "Ataque de Shadow",
+    "{G0} Call Jack to Shadow": "{G0} Chamar Jack até Shadow",
+    "{G0} Order Shadow to attack": "{G0} Ordenar que Shadow ataque",
+    "{G0} '{G1} '{G2} Takedown stunned enemies": "{G0} '{G1} '{G2} Finalizar inimigos atordoados",
+    "{G0} Swap between Jack and Shadow": "{G0} Alternar entre Jack e Shadow",
+    "Swap to Shadow and find the generator!": "Troque para Shadow e encontre o gerador!",
+    "Find a way for Shadow to get into the basement!": "Encontre uma maneira de Shadow entrar no porão!",
+    "Find a way to get Shadow to the generator!": "Encontre uma maneira de levar Shadow até o gerador!",
+    "Get Shadow to the generator!": "Leve Shadow até o gerador!",
+    "Follow Shadow into the basement!": "Siga Shadow até o porão!",
+    "Use Shadow to kill the marksman!": "Use Shadow para matar o atirador!",
+    "Order Shadow to kill the marksman!": "Ordene que Shadow mate o atirador!",
+    "{G0} Shadow Attack": "{G0} Ataque de Shadow",
+    "{G0} Shadow Defend": "{G0} Defesa de Shadow",
+    "{G0} Revive Shadow (when near him)": "{G0} Reviver Shadow (quando perto dele)",
+    "When near Shadow press {G0} to revive him": "Quando estiver perto de Shadow, pressione {G0} para revivê-lo",
+    "Don't leave Shadow behind!": "Não deixe Shadow para trás!",
+    "Shadow Mission!": "Missão de Shadow!",
+    "Shadow": "Shadow",
+    "Shadow Commands": "Comandos de Shadow",
+    "Shadow Commands / Change Weapon": "Comandos de Shadow / Trocar Arma",
+    "Shadow Controls": "Controles de Shadow",
+    "Command Shadow": "Comandar Shadow",
+    "Shadow Tutorial Video": "Vídeo Tutorial de Shadow",
+    "Shadow Kills Bonus:": "Bônus de Abates de Shadow:",
+    "Shadow can be used to retrieve weapons.": "Shadow pode ser usado para buscar armas.",
+    "Use Shadow to SCAN an area (Hold {G0} + {G1}) for threats and dropped weapons": "Use Shadow para ESCANEAR uma área (Segure {G0} + {G1}) em busca de ameaças e armas caídas",
+    "Use Shadow to {G0}SCAN{G1} an area (Hold {G2} + {G3}) for threats and dropped weapons": "Use Shadow para {G0}ESCANEAR{G1} uma área (Segure {G2} + {G3}) em busca de ameaças e armas caídas",
+    "GAC Tank Test": "Teste do Tanque GAC",
+    "GAC TANK": "TANQUE GAC",
+    "GAC DEAD-EYE": "ATIRADOR CERTEIRO GAC",
+    "GAC SCOUT": "BATEDOR GAC",
+    "GAC SQUAD LEADER": "LÍDER DE ESQUADRÃO GAC",
+    "GAC SOLDIER": "SOLDADO GAC",
+    "GAC ASSAULT": "GAC DE ASSALTO",
+    "GAC HEAVY SUPPORT": "APOIO PESADO GAC",
+    "UNION ENFORCER": "AGENTE DA UNIÃO",
+    "UNION SNIPER": "ATIRADOR DE ELITE DA UNIÃO",
+    "UNION SCOUT": "BATEDOR DA UNIÃO",
+    "UNION SOLDIER": "SOLDADO DA UNIÃO",
+    "UNION HEAVY SUPPORT": "APOIO PESADO DA UNIÃO",
+    "TRIAD SCOUT": "BATEDOR DA TRÍADE",
+    "TRIAD SOLDIER": "SOLDADO DA TRÍADE",
+    "TEMPLE GUARD": "GUARDA DE TEMPLE",
+    "TEMPLE GUARD ENFORCER": "AGENTE DA SEGURANÇA DE TEMPLE",
+    "UNKNOWN": "DESCONHECIDO",
+    "Grant City Triad": "Tríade de Grant City",
+    "THE UNION": "A UNIÃO",
+    "THE BLACK HAND": "A MÃO NEGRA",
+    "GAC 'PREDATOR' PISTOL": "PISTOLA 'PREDATOR' GAC",
+    "GAC BX4 BURST PISTOL": "PISTOLA DE RAJADAS BX4 GAC",
+    "GAC SB3 RIOT SHOTGUN": "ESPINGARDA ANTIMOTIM SB3 GAC",
+    "GAC .338 SNIPER RIFLE": "RIFLE DE FRANCO-ATIRADOR .338 GAC",
+    "INC-196 FLASH GRENADE": "GRANADA DE ATORDOAMENTO INC-196",
+    "GAC HMG DEFENSE TURRET": "TORRETA DE DEFESA HMG GAC",
+    "BLACKPOWDER PISTOL": "PISTOLA BLACKPOWDER",
+    "Silent Kill": "Abate Silencioso",
+    "Gun Kills Bonus:": "Bônus por Abates com Arma:",
+    "Melee Kills Bonus:": "Bônus por Abates Corpo a Corpo:",
+    "Total Kill Bonus:": "Bônus Total de Abates:",
+    "Kill Variation Bonus:": "Bônus de Variação de Abates:",
+    "Takedown Bonus:": "Bônus por Finalização:",
+    "Takedowns": "Finalizações",
+    "Headshots": "Tiros na Cabeça",
+    "Headshot Bonus:": "Bônus por Tiro na Cabeça:",
+    "Counter Bonus:": "Bônus por Contra-ataque:",
+    "Stealth Kill Bonus:": "Bônus por Abate Furtivo:",
+    "Tag Team Bonus:": "Bônus de Trabalho em Dupla:",
+    "Clear Time Bonus:": "Bônus por Tempo de Conclusão:",
+    "Survival Bonus:": "Bônus de Sobrevivência:",
+    "Difficulty Modifier:": "Modificador de Dificuldade:",
+    "Difficulty Completed:": "Dificuldade Concluída:",
+    "Rating Achieved:": "Avaliação Obtida:",
+    "Badges Collected:": "Emblemas Coletados:",
+    "Total Challenge Bonus:": "Bônus Total de Desafios:",
+    "Total Style Bonus:": "Bônus Total de Estilo:",
+    "{G0}RANK:{G1} BRONZE": "{G0}CLASSIFICAÇÃO:{G1} BRONZE",
+    "{G0}RANK:{G1} SILVER": "{G0}CLASSIFICAÇÃO:{G1} PRATA",
+    "{G0}RANK:{G1} GOLD": "{G0}CLASSIFICAÇÃO:{G1} OURO",
+    "{G0}RANK:{G1} NONE": "{G0}CLASSIFICAÇÃO:{G1} NENHUM",
+    "Cover": "Cobertura",
+    "Focus Mode": "Modo Foco",
+    "Clinch": "Agarrão",
+    "{G0} + {G1} Clinch": "{G0} + {G1} Agarrão",
+    "{G0} (from Clinch) Take Hostage": "{G0} (do Agarrão) Fazer Refém",
+    "Use {G0} to command Shadow to FETCH a dropped weapon": "Use {G0} para comandar Shadow a PEGAR uma arma caída",
+    "Use {G0} to command Shadow to MOVE to a position": "Use {G0} para comandar Shadow a MOVER até uma posição",
+    "Use {G0} to command Shadow to move where you are looking.": "Use {G0} para comandar Shadow a se mover para onde você está olhando.",
+    "Use {G0} to command Shadow to go to a position": "Use {G0} para comandar Shadow a ir até uma posição",
+    "Use {G0} to call Shadow back": "Use {G0} para chamar Shadow de volta",
+    "Use {G0} to CALL Shadow back to you": "Use {G0} para CHAMAR Shadow de volta",
+    "Use {G0} to command Shadow to DEFEND you": "Use {G0} para comandar Shadow a DEFENDER você",
+    "Use {G0} to command Shadow to ATTACK a target": "Use {G0} para comandar Shadow a ATACAR um alvo",
+    "When targeting an enemy, use {G0} to command Shadow to ATTACK": "Ao mirar em um inimigo, use {G0} para comandar Shadow a ATACAR",
+    "When targeting a dropped weapon, use {G0} to command Shadow to FETCH": "Ao mirar em uma arma caída, use {G0} para comandar Shadow a PEGAR",
+    "Aim directly at the target, and use {G0} to command Shadow to attack": "Mire diretamente no alvo e use {G0} para comandar Shadow a atacar",
+    "When aiming directly at a target, use {G0} to command Shadow to Attack.": "Ao mirar diretamente em um alvo, use {G0} para comandar Shadow a ATACAR.",
+    "Target UNAWARE enemies for a SILENT KILL": "Mire em inimigos DESATENTOS para um ABATE SILENCIOSO",
+    "Best Time:": "Melhor Tempo:",
+    "High Score:": "Pontuação Máxima:",
+    "Ranking:": "Classificação:",
+    "Sneak": "Esgueirar",
+    "Sneak (Hold)": "Esgueirar (Segurar)",
+    "{G0} (Hold) Sneak": "{G0} (Segurar) Esgueirar",
+    "Use Sneak {G0} for a short range bark": "Use Esgueirar {G0} para um latido de curto alcance",
+    "{G0} (Hold) Move Silently": "{G0} (Segurar) Mover em Silêncio",
+    "Perform Silent Kills": "Realizar Abates Silenciosos",
+    "Bark": "Latido",
+    "Drag": "Arrastar",
+    "Drag Bodies": "Arrastar Corpos",
+    "Bark/Growl (Hold)": "Latir/Rosnar (Segurar)",
+    "Idle": "Ocioso",
+    "Block / Dash / Counter": "Bloquear / Esquivar / Contra-atacar",
+    "Dash": "Esquiva",
+    "Aim (Hold)": "Mirar (Segurar)",
+    "Sprint (Hold)": "Correr (Segurar)",
+    "Attack/Savage": "Ataque/Selvagem",
+    "{G0} Savage": "{G0} Selvagem",
+    "{G0} (Hold) Sprint": "{G0} (Segurar) Correr",
+    "{G0} Counter": "{G0} Contra-atacar",
+    "{G0} (Hold) Charge Shock Rifle": "{G0} (Segurar) Carregar Rifle de Choque",
+    "To Disarm a GAC - pummel him first!": "Para desarmar um GAC - esmurre-o primeiro!",
+    "Hide bodies with DRAG {G0} to LOCATION enemies raising the alarm": "Esconda corpos com ARRASTAR {G0} para impedir que inimigos acionem o alarme",
+    "To perform a SILENT KILL, attack an enemy without being seen or heard": "Para realizar um ABATE SILENCIOSO, ataque um inimigo sem ser visto ou ouvido",
+    "To perform a SILENT KILL, approach an enemy without being seen or heard": "Para realizar um ABATE SILENCIOSO, aproxime-se de um inimigo sem ser visto ou ouvido",
+    "Use BARK {G0} to lure an enemy toward you": "Use LATIDO {G0} para atrair um inimigo até você",
+    "When close to a target, use {G0} to ATTACK": "Quando estiver perto de um alvo, use {G0} para ATACAR",
+    "When close to a target, use {G0} to attack.": "Quando estiver perto de um alvo, use {G0} para atacar.",
+    "Collect Focus": "Foco na Coleta",
+    "Collectable Found.": "Colecionável Encontrado.",
+    "{G0} Focus": "{G0} Foco",
+    "{G0} Fast Attack": "{G0} Ataque Rápido",
+    "{G0} Strong Attack": "{G0} Ataque Forte",
+    "{G0} + {G1} Guard Break": "{G0} + {G1} Quebra de Guarda",
+    "Retrieved": "Recuperado",
+    "{G0} Lure Enemies": "{G0} Atrair Inimigos",
+    "Quick chained attacks lead to Takedowns!": "Ataques encadeados rápidos levam a Finalizações!",
+    "Use the D-PAD to command Shadow:\n[  D-PAD UP ]  Go / Attack\n[  D-PAD DOWN ]  Heel / Follow": "Use o D-PAD para comandar Shadow:\n[  D-PAD CIMA ]  Ir / Atacar\n[  D-PAD BAIXO ]  Seguir / Acompanhar",
+    "[ Y ]  Light Strike\n[  B ]  Heavy Strike\n[ Y & B ]  Guard Break\n[  X ]  Block / Counter / Dash": "[ Y ]  Ataque Leve\n[  B ]  Ataque Pesado\n[ Y & B ]  Quebra de Guarda\n[  X ]  Bloquear / Contra-atacar / Esquivar",
+    "Use Cover / (Hold) Sprint\n {G0}+{G1} Clinch\n {G2}+{G3} Guard Break": "Use Cobertura / (Segure) Correr\n {G0}+{G1} Agarrão\n {G2}+{G3} Quebra de Guarda",
+    "Jack Controls": "Controles de Jack",
+    "View Controls": "Ver Controles",
+    "View Combos": "Ver Combinações",
+    "Iron Mike": "Mike de Ferro",
+    "Blunt Trauma": "Trauma Contuso",
+    "By The Book": "Seguindo as Regras",
+    "On The Ropes": "Nas Cordas",
+    "Just One More Thing": "Só Mais Uma Coisa",
+    "Worth Your Bolt": "Vale a Pena",
+    "Barney Style": "Estilo Barney",
+    "Brute Force": "Força Bruta",
+    "Double Up": "Em Dobro",
+    "One Man Army": "Exército de Um Homem",
+    "Born To Fight": "Nascido para Lutar",
+    "To Be Frank": "Para Ser Frank",
+    "Plan of Attack": "Plano de Ataque",
+    "High Tackle": "Placagem Alta",
+    "Front Line": "Linha de Frente",
+    "Reasonable Force": "Força Razoável",
+    "Performing skilled moves fills the {G0}FOCUS BAR{G1}": "Movimentos habilidosos preenchem a {G0}BARRA DE FOCO{G1}",
+    "Use {G0} to activate {G1}FOCUS MODE{G2}": "Use {G0} para ativar o {G1}MODO FOCO{G2}",
+    "Quick chained attacks lead to {G0}TAKEDOWNS{G1}": "Ataques encadeados rápidos levam a {G0}FINALIZAÇÕES{G1}",
+    "Press ({G0}) immediately after triggering a {G1}TAKEDOWN{G2} to force a {G3}WEAPON TAKEDOWN{G4}": "Pressione ({G0}) imediatamente após iniciar uma {G1}FINALIZAÇÃO{G2} para forçar uma {G3}FINALIZAÇÃO COM ARMA{G4}",
+    "Enemy blocking? Use a {G0}GUARD BREAK{G1} ({G2}+{G3})": "Inimigo bloqueando? Use uma {G0}QUEBRA DE GUARDA{G1} ({G2}+{G3})",
+    "Don't get surrounded - use {G0}DIRECTIONAL ATTACKS {G1}({G2} + {G3}/{G4}) to keep enemies at bay": "Não seja cercado - use {G0}ATAQUES DIRECIONAIS {G1}({G2} + {G3}/{G4}) para manter os inimigos afastados",
+    "{G0}SPRINTING{G1} (hold {G2}) adds extra weight to a punch": "{G0}CORRIDA{G1} (segure {G2}) adiciona mais força ao soco",
+    "Hold {G0} to {G1}SPRINT{G2} into {G3}COVER{G4}": "Segure {G0} para {G1}CORRER{G2} até a {G3}COBERTURA{G4}",
+    "To vault over cover from {G0}SPRINT{G1} - tap {G2} just before you reach it": "Para saltar sobre a cobertura durante a {G0}CORRIDA{G1} - toque em {G2} pouco antes de alcançá-la",
+    "Need a gun? Try a{G0} DISARM{G1} ({G2} when prompted)": "Precisa de uma arma? Tente um {G0}DESARME{G1} ({G2} quando solicitado)",
+    "To {G0}DISARM{G1} a GAC - pummel him first!": "Para {G0}DESARMAR{G1} um GAC - esmurre-o primeiro!",
+    "To choose a {G0}WEAPON TAKEDOWN{G1}, hit {G2} immediately after pressing the {G3} when the {G4} prompt appears": "Para escolher uma {G0}FINALIZAÇÃO COM ARMA{G1}, pressione {G2} imediatamente após pressionar {G3} quando o aviso {G4} aparecer",
+    "A well timed {G0}BLOCK{G1} ({G2}) results in a {G3}COUNTER{G4}": "Um {G0}BLOQUEIO{G1} ({G2}) no momento certo resulta em um {G3}CONTRA-ATAQUE{G4}",
+    "Use {G0}DASH{G1} ({G2} + {G3}) to blindside your enemy": "Use {G0}ESQUIVAR{G1} ({G2} + {G3}) para surpreender seu inimigo",
+    "{G0}DASH FORWARD{G1} ({G2} + {G3}) to ram your enemy": "{G0}AVANÇAR{G1} ({G2} + {G3}) para acertar seu inimigo com um encontrão",
+    "When you take a {G0}HOSTAGE{G1} ({G2} + {G3} , {G4}) enemies will back off and regroup": "Quando você fizer um {G0}REFÉM{G1} ({G2} + {G3}, {G4}), os inimigos recuarão e se reagruparão",
+    "If you need cover in a hurry, {G0}CLINCH{G1} an enemy and take him {G2}HOSTAGE{G3} ({G4} + {G5}, then {G6})": "Se precisar de cobertura rapidamente, {G0}AGARRE{G1} um inimigo e faça dele um {G2}REFÉM{G3} ({G4} + {G5}, depois {G6})",
+    "If you need more protection from your {G0}HOSTAGE{G1}, press {G2} to use him as {G3}COVER{G4}": "Se precisar de mais proteção do seu {G0}REFÉM{G1}, pressione {G2} para usá-lo como {G3}COBERTURA{G4}",
+    "Enemies will break out of a {G0}CLINCH{G1} - unless you {G2}ATTACK{G3} them ({G4}/{G5})": "Inimigos escaparão de um {G0}AGARRÃO{G1} - a menos que você {G2}ATAQUE{G3} ({G4}/{G5})",
+    "A {G0}CLINCHED{G1} enemy can't strike back": "Um inimigo {G0}AGARRADO{G1} não pode revidar",
+    "When {G0}CLINCHING{G1} an enemy, use directional attacks to fend off other opponents ({G2} + {G3}/{G4})": "Quando {G0}AGARRAR{G1} um inimigo, use ataques direcionais para afastar outros oponentes ({G2} + {G3}/{G4})",
+    "Use ({G0} + {G1}) to throw a {G2}CLINCHED{G3} enemy in any direction": "Use ({G0} + {G1}) para arremessar um inimigo {G2}AGARRADO{G3} em qualquer direção",
+    "{G0}THROW{G1} ({G2}) heavier enemies into lighter crowds for maximum carnage!": "{G0}ARREMESSE{G1} ({G2}) inimigos mais pesados contra multidões mais leves para carnificina máxima!",
+    "Combine {G0}FAST{G1} ({G2}) and {G3}STRONG ATTACKS{G4} ({G5}) with {G6}GUARD BREAKS{G7} ({G8}+{G9}) to create powerful {G10}COMBINAÇÕES{G11}": "Combine {G0}ATAQUES RÁPIDOS{G1} ({G2}) e {G3}ATAQUES FORTES{G4} ({G5}) com {G6}QUEBRAS DE GUARDA{G7} ({G8}+{G9}) para criar poderosos {G10}COMBINAÇÕES{G11}",
+    "{G0}HEADSHOTS{G1}, {G2}TAKEDOWNS{G3}, {G4}DISARMS{G5} and {G6}COMBINAÇÕES{G7} all fill your {G8}FOCUS BAR{G9}": "{G0}TIROS NA CABEÇA{G1}, {G2}FINALIZAÇÕES{G3}, {G4}DESARMES{G5} e {G6}COMBINAÇÕES{G7} preenchem a sua {G8}BARRA DE FOCO{G9}",
+    "Work with {G0}SHADOW{G1} to {G2}TAG-TEAM{G3} tough enemies": "Trabalhe com {G0}SHADOW{G1} para {G2}ATACAR EM DUPLA{G3} inimigos difíceis",
+    "If an enemy is looking the other way, send in {G0}SHADOW{G1} for a {G2}SILENT TAKEDOWN{G3} ({G4})": "Se um inimigo estiver olhando para o outro lado, envie {G0}SHADOW{G1} para uma {G2}FINALIZAÇÃO SILENCIOSA{G3} ({G4})",
+    "{G0}FLASH{G1} or {G2}SMOKE GRENADES{G3} obscure enemy vision - and an enemy that can't see {G4}SHADOW{G5} is a doggie treat": "{G0}GRANADAS DE LUZ{G1} ou {G2}GRANADAS DE FUMAÇA{G3} obscurecem a visão do inimigo - e um inimigo que não consegue ver {G4}SHADOW{G5} é um petisco canino",
+    "When {G0}SNEAKING{G1} ({G2}) Shadow can sense an enemy's {G3}HEARTBEAT{G4}": "Quando {G0}EM FURTIVIDADE{G1} ({G2}), Shadow pode sentir o {G3}BATIMENTO CARDÍACO{G4} de um inimigo",
+    "Use {G0}SNEAK{G1} ({G2}) to attack silently - just make sure nobody sees you": "Use {G0}FURTIVIDADE{G1} ({G2}) para atacar em silêncio - apenas certifique-se de que ninguém o veja",
+    "A well timed {G0}BLOCK{G1} ({G2}) can {G3}COUNTER{G4} any attack": "Um {G0}BLOQUEIO{G1} ({G2}) no momento certo pode {G3}CONTRA-ATACAR{G4} qualquer ataque",
+    "When his health is low, try {G0}CLINCHING{G1} ({G2}+{G3}) Tseng when he is vulnerable": "Quando a saúde dele estiver baixa, tente {G0}AGARRAR{G1} ({G2}+{G3}) Tseng quando ele estiver vulnerável",
+    "A {G0}BLOCK{G1} ({G2}) is no defense against a {G3}BLADE{G4}": "Um {G0}BLOQUEIO{G1} ({G2}) não é defesa contra uma {G3}LÂMINA{G4}",
+    "GAC Gunships use {G0}SENSORS{G1} to track movement": "Os helicópteros de ataque GAC usam {G0}SENSORES{G1} para rastrear movimentos",
+    "{G0}COUNTERS{G1} are most effective against {G2}GUARD BREAKS{G3}": "{G0}CONTRA-ATAQUES{G1} são mais eficazes contra {G2}QUEBRAS DE GUARDA{G3}",
+    "When an enemy winds up for a {G0}GUARD BREAK{G1}, hit ({G2}) to {G3}COUNTER{G4}": "Quando um inimigo se preparar para uma {G0}QUEBRA DE GUARDA{G1}, pressione ({G2}) para {G3}CONTRA-ATACAR{G4}",
+    "{G0}GUARD BREAKS{G1} cannot be blocked": "{G0}QUEBRAS DE GUARDA{G1} não podem ser bloqueadas",
+    "Jack takes less damage in {G0}FOCUS MODE{G1}": "Jack sofre menos dano no {G0}MODO FOCO{G1}",
+    "Capitalize on {G0}COUNTERS{G1} with quick follow-up strikes": "Aproveite os {G0}CONTRA-ATAQUES{G1} com golpes rápidos de sequência",
+    "{G0}FOCUS MODE{G1} makes {G2}COUNTERS{G3} easier to perform": "{G0}MODO FOCO{G1} facilita a execução de {G2}CONTRA-ATAQUES{G3}",
+    "Use {G0}BLOCK{G1} or {G2}DASH{G3} to cancel a {G4}COMBO{G5}": "Use {G0}BLOQUEIO{G1} ou {G2}ESQUIVA{G3} para cancelar um {G4}COMBO{G5}",
+    "Enemies will attempt a {G0}GUARD BREAK{G1} if Jack {G2}BLOCKS{G3} for too long": "Inimigos tentarão uma {G0}QUEBRA DE GUARDA{G1} se Jack {G2}BLOQUEAR{G3} por muito tempo",
+    "Enemies are more vulnerable to {G0}CLINCH{G1}, {G2}SHADOW{G3} and {G4}GUNS{G5} when {G6}BLOCKING{G7} or {G8}COUNTERING{G9}": "Inimigos são mais vulneráveis a {G0}AGARRÃO{G1}, {G2}SHADOW{G3} e {G4}ARMAS{G5} quando {G6}BLOQUEANDO{G7} ou {G8}CONTRA-ATACANDO{G9}",
+    "When {G0}SNEAKING{G1} ({G2}) Shadow's {G3}BARK{G4} has a shorter range": "Quando {G0}EM FURTIVIDADE{G1} ({G2}), o {G3}LATIDO{G4} de Shadow tem um alcance menor",
+    "Jack automatically targets an enemy's head after a {G0}DISARM{G1} - time it right for a {G2}HEADSHOT!{G3}": "Jack mira automaticamente na cabeça do inimigo após um {G0}DESARME{G1} - acerte o momento para um {G2}TIRO NA CABEÇA!{G3}",
+    "Use the {G0} button to bring up the last {G1}MISSION OBJECTIVE{G2} and display the {G3}COMPASS{G4} marker.": "Use o botão {G0} para exibir o último {G1}OBJETIVO DA MISSÃO{G2} e mostrar o marcador da {G3}BÚSSOLA{G4}.",
+    "If you're under fire and need a {G0}WEAPON{G1}, get {G2}SHADOW{G3} to {G4}FETCH{G5} ({G6}) one": "Se você estiver sob fogo e precisar de uma {G0}ARMA{G1}, peça a {G2}SHADOW{G3} para {G4}PEGAR{G5} ({G6}) uma",
+    "If you're surrounded, call {G0}SHADOW{G1} ({G2}) to back you up": "Se você estiver cercado, chame {G0}SHADOW{G1} ({G2}) para te apoiar",
+    "Use {G0}SHADOW{G1} to flush enemies from cover": "Use {G0}SHADOW{G1} para tirar inimigos da cobertura",
+    "Use {G0}SPRINT{G1} ({G2}) to bowl an enemy over - then finish him with ({G3})": "Use {G0}CORRIDA{G1} ({G2}) para derrubar um inimigo - depois finalize-o com ({G3})",
+    "If a {G0}HOSTAGE{G1} starts to struggle, a swift strike brings him back under control": "Se um {G0}REFÉM{G1} começar a se debater, um golpe rápido o traz de volta ao controle",
+    "Not all enemies can be taken {G0}HOSTAGE{G1} - choose your targets wisely": "Nem todos os inimigos podem ser feitos {G0}REFÉNS{G1} - escolha bem seus alvos",
+    "Listen out for Shadow's {G0}BARK{G1}, he may be trying to show you something": "Fique atento ao {G0}LATIDO{G1} de Shadow, ele pode estar tentando mostrar algo a você",
+    "Use {G0}BARK{G1} ({G2}) to lure an enemy toward you... then get behind him": "Use {G0}LATIDO{G1} ({G2}) para atrair um inimigo até você... depois fique atrás dele",
+    "If you get spotted, use SPRINT to escape, or find somewhere to hide!": "Se você for visto, use CORRIDA para escapar ou encontre um lugar para se esconder!",
+    "Use {G0} to activate Focus Mode!": "Use {G0} para ativar o Modo Foco!",
+    "Only Jack can open doors!": "Só Jack pode abrir portas!",
+    "Enemies can trigger {G0}PROXIMITY MINES{G1}": "Inimigos podem acionar {G0}MINAS DE PROXIMIDADE{G1}",
+    "Hold {G0} to Sprint. You will automatically enter cover if you sprint into a cover object.": "Segure {G0} para Correr. Você entrará automaticamente em cobertura se correr contra um objeto de cobertura.",
+    "Kill all the Triads": "Mate todas as Tríades",
+    "Enter Temple Tower": "Entre na Torre Temple",
+    "Locate The Hostage Takers": "Localize os sequestradores",
+    "Rescue The Hostages": "Resgate os reféns",
+    "Follow Riggs' trail": "Siga o rastro de Riggs",
+    "Follow the troops to the barracks undetected": "Siga as tropas até o quartel sem ser detectado",
+    "Infiltrate the GAC Alpha Base!": "Infiltre a Base Alpha GAC!",
+    "Get into the GAC Alpha Base without drawing attention to Jack!": "Entre na Base Alpha GAC sem chamar atenção para Jack!",
+    "Attack the GAC Alpha Base!": "Ataque a Base Alpha GAC!",
+    "Investigate Chinatown": "Investigar Chinatown",
+    "Tseng is somewhere within Chinatown. Find him.": "Tseng está em algum lugar em Chinatown. Encontre-o.",
+    "Search Dock 765!": "Procure no Cais 765!",
+    "Search Dock 765": "Procurar no Cais 765",
+    "Explore dock 765": "Explorar o Cais 765",
+    "Temple is behind everything... bring him to justice!": "Temple está por trás de tudo... leve-o à justiça!",
+    "Mayhem At Temple Tower": "Caos na Torre Temple",
+    "After the events at Temple Tower, Frank gives his son some much-needed moral support.": "Após os acontecimentos na Torre Temple, Frank dá ao filho o apoio moral necessário.",
+    "Arrest Julian Temple!": "Prenda Julian Temple!",
+    "Find Julian Temple": "Encontrar Julian Temple",
+    "Get Temple out of Temple Tower": "Tire Temple da Torre Temple",
+    "Put Temple in jail": "Prenda Temple",
+    "Level 3 Train Cutscene": "Cena do Trem do Nível 3",
+    "Complete 'Strikebreaker' to unlock this Gallery": "Conclua 'Quebra-Greves' para desbloquear esta Galeria",
+    "Complete 'Shadowboxing' to unlock this Gallery": "Conclua 'Boxe com Shadow' para desbloquear esta Galeria",
+    "Complete 'Off the Rails' to unlock this Gallery": "Conclua 'Fora dos Trilhos' para desbloquear esta Galeria",
+    "Complete 'End of the Line' to unlock this Gallery": "Conclua 'Fim da Linha' para desbloquear esta Galeria",
+    "Complete 'Seven Six Five' to unlock this Gallery": "Conclua 'Sete Seis Cinco' para desbloquear esta Galeria",
+    "Complete 'Urban Renewal' to unlock this Gallery": "Conclua 'Renovação Urbana' para desbloquear esta Galeria",
+    "Complete 'Frame Story' to unlock this Gallery": "Conclua 'História Moldura' para desbloquear esta Galeria",
+    "Complete 'Atonement' to unlock this Gallery": "Conclua 'Expiação' para desbloquear esta Galeria",
+    "Complete 'The Old-Fashioned Way' to unlock this Gallery": "Conclua 'O Jeito Antigo' para desbloquear esta Galeria",
+    "Complete 'Retribution' to unlock this Gallery": "Conclua 'Retribuição' para desbloquear esta Galeria",
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -192,13 +654,15 @@ def rebuild_xen(raw: bytes, parsed: dict, new_blob: bytes) -> bytes:
     depende desse alinhamento; preservar o padding antigo quando comp1 muda desloca
     o stream 2 e quebra a leitura. O stream 2 e preservado byte a byte (os bytes
     comprimidos originais sao copiados sem recompressao).
+
+    O stream 1 pode mudar de tamanho (o modo total anexa um novo pool de strings ao
+    fim do blob descompactado): o cabecalho e atualizado em OFF_COMP1 (tamanho
+    comprimido) e OFF_UNCOMP1 (tamanho descompactado).
     """
-    uncomp1 = struct.unpack_from(">I", raw, OFF_UNCOMP1)[0]
-    if len(new_blob) != uncomp1:
-        raise XenError(f"stream 1 mudou de tamanho ({len(new_blob)} != {uncomp1})")
     comp1 = zlib.compress(new_blob, 9)
     header = bytearray(parsed["header"])
     struct.pack_into(">I", header, OFF_COMP1, len(comp1))
+    struct.pack_into(">I", header, OFF_UNCOMP1, len(new_blob))
     out = bytearray(header)
     out += comp1
     out += b"\x00" * (_align16(len(out)) - len(out))
@@ -785,23 +1249,84 @@ def select_repack(recs: list, verdicts: dict, budget: int) -> dict:
 
 
 def apply_to_file(name: str, raw: bytes, verdicts: dict, stats: Counter,
-                  repack: bool = False) -> tuple:
+                  mode: str = "total") -> tuple:
     """Aplica as traducoes no stream 1. Devolve (bytes_novos, ocorrencias_aplicadas, parsed).
 
-    repack=False: in-place estrito (so strings que cabem no proprio slot).
-    repack=True: experimental; repactua o pool de cada tabela dentro da mesma regiao
+    mode="total" (padrao): traduz todas as strings elegiveis. Anexa um novo pool de
+    strings ao fim do blob descompactado (alinhado a 16 bytes) e aponta f0/f1 dos
+    registros traduzidos para ele, deduplicando por texto traduzido dentro do
+    arquivo. O blob original fica intacto (so os cabecalhos dos registros mudam).
+    mode="in-place": in-place estrito (so strings que cabem no proprio slot).
+    mode="repack": experimental; repactua o pool de cada tabela dentro da mesma regiao
     (atualiza f0/f1 de todos os registros e reaproveita o NUL das strings vizinhas
     para os registros vazios). Nao validado em jogo.
     """
+    if mode not in ("total", "in-place", "repack"):
+        raise ValueError(f"modo de aplicacao invalido: {mode}")
     parsed = parse_xen(raw)
     blob = bytearray(parsed["streams"][0]["blob"])
     tables = detect_tables(bytes(blob))
     applied = 0
+    if mode == "total":
+        # Novo pool no fim do blob descompactado. O blob original nao e alterado:
+        # somente f0/f1 dos registros traduzidos e o pool anexado mudam.
+        pool_start = _align16(len(blob))
+        blob.extend(b"\x00" * (pool_start - len(blob)))
+        pool_by_text = {}
+        expected = {}
+        for table in tables:
+            base = table["base"]
+            for rec in table["records"]:
+                if rec["len"] == 0:
+                    continue
+                verdict, new_text = verdicts.get(rec["text"], ("sem_traducao", None))
+                if new_text is None or verdict not in ("ok", "nao_cabe"):
+                    continue
+                sp = pool_by_text.get(new_text)
+                if sp is None:
+                    sp = len(blob)
+                    blob.extend(new_text.encode("utf-16-be") + b"\x00\x00")
+                    pool_by_text[new_text] = sp
+                    stats["pool_strings_unicas"] += 1
+                else:
+                    stats["pool_reuso"] += 1
+                f0 = sp - base
+                if f0 <= 0 or f0 > 0xFFFFFFFF:
+                    raise XenError(f"total: offset invalido em {name} ({rec['pos']:#x})")
+                struct.pack_into(">II", blob, rec["pos"], f0, utf16_len(new_text))
+                expected[rec["pos"]] = new_text
+                stats["realocada_ok" if verdict == "ok" else "realocada_nao_cabe"] += 1
+                applied += 1
+        if not applied:
+            return raw, 0, parsed
+        blob.extend(b"\x00" * (_align16(len(blob)) - len(blob)))
+        blob_now = bytes(blob)
+        new_tables = detect_tables(blob_now)
+        if [(t["base"], t["count"]) for t in new_tables] != \
+                [(t["base"], t["count"]) for t in tables]:
+            raise XenError(f"total: deteccao de tabelas mudou em {name}")
+        pool_spans = set(pool_by_text.values())
+        for tab0, tab1 in zip(tables, new_tables):
+            base = tab0["base"]
+            for r0, r1 in zip(tab0["records"], tab1["records"]):
+                want = expected.get(r0["pos"])
+                if want is None:
+                    if r1["text"] != r0["text"] or r1["f0"] != r0["f0"] or \
+                            r1["len"] != r0["len"]:
+                        raise XenError(
+                            f"total: registro intocado mudou em {name} ({r0['pos']:#x})")
+                    continue
+                if r1["text"] != want or r1["len"] != utf16_len(want) or \
+                        r1["hash"] != r0["hash"] or r1["f5"] != r0["f5"] or \
+                        r1["sp"] not in pool_spans or r1["sp"] < pool_start or \
+                        r1["f0"] != r1["sp"] - base:
+                    raise XenError(f"total: validacao falhou em {name} ({r0['pos']:#x})")
+        return rebuild_xen(raw, parsed, blob_now), applied, parsed
     for table in tables:
         recs = table["records"]
         region_start = table["start"] + 24 * table["count"]
         nonempty = [r for r in recs if r["len"] > 0]
-        if repack and nonempty:
+        if mode == "repack" and nonempty:
             min_sp = min(r["sp"] for r in nonempty)
             last_end = max(r["end"] for r in nonempty)
             pack_start = max(region_start, min_sp)
@@ -885,7 +1410,7 @@ def main(argv=None) -> int:
             pass
 
     ap = argparse.ArgumentParser(
-        description="Gera overlay de traducao PT-BR (parcial, in-place) em traducao_ptbr/.")
+        description="Gera overlay de traducao PT-BR (total por padrao) em traducao_ptbr/.")
     ap.add_argument("--game", default=os.path.join(REPO_ROOT, "game", "Packages", "us"),
                     help="pasta com os .xen originais (padrao: game/Packages/us)")
     ap.add_argument("--out", default=os.path.join(REPO_ROOT, "traducao_ptbr"),
@@ -900,11 +1425,16 @@ def main(argv=None) -> int:
     ap.add_argument("--no-batch", action="store_true",
                     help="uma string por requisicao (sem lotes HTML; gasta mais requisicoes)")
     ap.add_argument("--offline", action="store_true", help="nao acessa a rede; usa so o cache")
-    ap.add_argument("--repack", action="store_true",
-                    help="experimental: repactua o pool de strings de cada tabela para aplicar "
-                         "traducoes maiores que o slot original (nao validado em jogo)")
+    mode_group = ap.add_mutually_exclusive_group()
+    mode_group.add_argument("--in-place", action="store_true",
+                            help="in-place estrito: so aplica traducoes que cabem no slot "
+                                 "original (as demais permanecem em ingles)")
+    mode_group.add_argument("--repack", action="store_true",
+                            help="experimental: repactua o pool de strings de cada tabela para aplicar "
+                                 "traducoes maiores que o slot original (nao validado em jogo)")
     ap.add_argument("--dry-run", action="store_true", help="calcula estatisticas sem gravar overlay")
     args = ap.parse_args(argv)
+    mode = "repack" if args.repack else ("in-place" if args.in_place else "total")
 
     game_dir = os.path.abspath(args.game)
     out_dir = os.path.abspath(args.out)
@@ -1014,14 +1544,16 @@ def main(argv=None) -> int:
     report_files = []
     written = []
     total_occ = 0
+    app_stats = Counter()
     if not args.dry_run:
         os.makedirs(out_pkg, exist_ok=True)
+    print(f"Modo de aplicacao: {mode}")
     for name, info in files.items():
         if not info["tables"]:
             continue
         try:
-            new_raw, applied, parsed = apply_to_file(name, info["raw"], verdicts, vstats,
-                                                     repack=args.repack)
+            new_raw, applied, parsed = apply_to_file(name, info["raw"], verdicts, app_stats,
+                                                     mode=mode)
         except XenError as exc:
             print(f"ERRO ao processar {name}: {exc}", file=sys.stderr)
             report_files.append({"arquivo": name, "erro": str(exc)})
@@ -1038,20 +1570,35 @@ def main(argv=None) -> int:
                 os.remove(out_name)  # overlay antigo sem traducoes aplicaveis
         comp1_old = struct.unpack_from(">I", info["raw"], OFF_COMP1)[0]
         comp1_new = struct.unpack_from(">I", new_raw, OFF_COMP1)[0]
+        uncomp1_old = struct.unpack_from(">I", info["raw"], OFF_UNCOMP1)[0]
+        uncomp1_new = struct.unpack_from(">I", new_raw, OFF_UNCOMP1)[0]
         report_files.append({
             "arquivo": name, "tabelas": len(info["tables"]),
             "ocorrencias_aplicadas": applied, "gravado": changed and not args.dry_run,
             "tamanho_origem": len(info["raw"]), "tamanho_saida": len(new_raw),
             "stream1_comprimido_origem": comp1_old, "stream1_comprimido_saida": comp1_new,
+            "stream1_descompactado_origem": uncomp1_old,
+            "stream1_descompactado_saida": uncomp1_new,
             "stream2_preservado": len(parsed["streams"]) > 1,
         })
 
+    limitacao = {
+        "total": ("Traducao total: aplica in-place quando a traducao cabe no slot original "
+                  "e realoca as demais para um novo pool anexado ao fim do blob "
+                  "descompactado (stream 1); comp1/uncomp1 atualizados e stream 2 "
+                  "preservado byte a byte."),
+        "in-place": ("Traducao parcial in-place: so aplica strings cuja traducao cabe no "
+                     "mesmo slot UTF-16 do original; as demais permanecem em ingles."),
+        "repack": ("Modo experimental repack: repactua o pool de cada tabela na mesma "
+                   "regiao para aplicar traducoes maiores (nao validado em jogo)."),
+    }[mode]
     report = {
         "ferramenta": "tools/traduzir_ptbr.py",
         "data_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "modo": "dry-run" if args.dry_run else ("offline" if args.offline else "online"),
         "backend": None if args.offline else args.backend,
-        "repack": bool(args.repack),
+        "modo_aplicacao": mode,
+        "repack": mode == "repack",
         "jogo_dir": game_dir,
         "saida_dir": out_dir,
         "arquivos_xen": len(files),
@@ -1065,11 +1612,11 @@ def main(argv=None) -> int:
         "strings_sem_traducao_no_cache": len(still_missing),
         "strings": dict(sorted(vstats.items())),
         "vereditos_unicos": dict(sorted(oc.items())),
+        "aplicacao": dict(sorted(app_stats.items())),
         "ocorrencias_aplicadas": total_occ,
         "arquivos_gravados": written,
         "arquivos": report_files,
-        "limitacao": ("Traducao parcial in-place: so aplica strings cuja traducao cabe no "
-                      "mesmo slot UTF-16 do original; as demais permanecem em ingles."),
+        "limitacao": limitacao,
     }
     if not args.dry_run:
         os.makedirs(out_dir, exist_ok=True)
@@ -1078,10 +1625,12 @@ def main(argv=None) -> int:
             json.dump(report, fh, ensure_ascii=False, indent=2)
         print(f"Overlay gravado em: {out_pkg}")
         print(f"Arquivos .xen gravados: {len(written)} | ocorrencias traduzidas: {total_occ}")
+        print(f"Aplicacao -> " + " | ".join(f"{k}={v}" for k, v in sorted(app_stats.items())))
         print(f"Relatorio: {report_path}")
     else:
         print(f"Dry-run: {total_occ} ocorrencias seriam traduzidas "
               f"({sum(1 for f in report_files if f.get('ocorrencias_aplicadas'))} arquivos).")
+        print("Aplicacao -> " + " | ".join(f"{k}={v}" for k, v in sorted(app_stats.items())))
 
     return 2 if still_missing else 0
 
