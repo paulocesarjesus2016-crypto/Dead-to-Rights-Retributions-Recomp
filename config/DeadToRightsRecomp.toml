@@ -38,8 +38,10 @@ left_stick_deadzone = 0.0
 right_stick_deadzone = 0.0
 
 [runtime.kernel]
-# 1 = English, 9 = Portugues (Brasil). 0 = idioma do Windows.
-user_language = 9
+# 1 = English (pacote Packages\us, base do overlay PT-BR). O valor 9 nao serve:
+# o jogo procura Packages\pg, que nao existe no jogo. 0 = idioma do Windows
+# (em Windows pt-BR tambem cai em 9). O launcher forca 1 ao carregar o TOML.
+user_language = 1
 
 [title]
 # Pasta do overlay de traducao (deixe vazio para desativar). Exemplo:

@@ -450,6 +450,7 @@ void launchGame() {
   }
   // Garante o overlay extraido e ativo no TOML imediatamente antes de iniciar o jogo.
   ensureEmbeddedOverlay(g_overlayDir, nullptr);
+  ensureBaseLanguage();
   refreshOverlayInfo();
   syncOverlayPreference();
   std::wstring cmd = L"\"" + g_gameExe + L"\" --game_data_root=\"" + dataRoot + L"\"";

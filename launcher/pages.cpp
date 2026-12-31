@@ -257,18 +257,21 @@ void drawTrophiesPage(gd::Graphics& g) {
 // -------------------------------------------------------------------------------------------------
 void drawTranslationPage(gd::Graphics& g) {
   drawHeader(g, L"Tradu\u00e7\u00e3o PT-BR",
-             L"Idioma do jogo, textos das conquistas e overlay de tradu\u00e7\u00e3o");
+             L"Idioma base, textos das conquistas e overlay de tradu\u00e7\u00e3o");
   const float lx = 316.0f, lw = 450.0f, rx = 786.0f, rw = 457.0f;
 
   float y = 172.0f;
-  drawCard(g, lx, y, lw, 228.0f, L"Idioma do jogo (runtime.kernel.user_language)");
-  text(g, L"Valor enviado ao kernel ao iniciar o jogo. Vale a partir do pr\u00f3ximo in\u00edcio.",
-       lx + 18.0f, y + 40.0f, lw - 36.0f, 22.0f, 11.5f, pDim, AlLeft, false, false, true);
-  langButton(g, lx + 18.0f, y + 68.0f, lw - 36.0f, 36.0f, L"Autom\u00e1tico (idioma do Windows)", 0);
-  langButton(g, lx + 18.0f, y + 112.0f, lw - 36.0f, 36.0f, L"English (1)", 1);
-  langButton(g, lx + 18.0f, y + 156.0f, lw - 36.0f, 36.0f, L"Portugu\u00eas \u2014 Brasil (9)", 9);
+  drawCard(g, lx, y, lw, 228.0f, L"Idioma base do jogo (runtime.kernel.user_language)");
+  text(g, L"O jogo n\u00e3o tem pacote nativo pt-BR: o valor 9 aponta para Packages\\pg, "
+          L"que n\u00e3o existe. O launcher usa English (1) \u2014 pacote us \u2014 e aplica "
+          L"o texto PT-BR pelo overlay.",
+       lx + 18.0f, y + 40.0f, lw - 36.0f, 52.0f, 11.5f, pDim, AlLeft, false, true);
+  langButton(g, lx + 18.0f, y + 98.0f, lw - 36.0f, 38.0f,
+             L"English (1) \u2014 pacote us (base do overlay PT-BR)", 1);
+  text(g, L"O valor 1 \u00e9 gravado automaticamente no TOML ao iniciar o launcher.",
+       lx + 18.0f, y + 148.0f, lw - 36.0f, 22.0f, 11.0f, pDim, AlLeft, false, false, true);
   text(g, L"Conquistas do XEX ficam em ingl\u00eas; o launcher mostra os 50 trof\u00e9us em PT-BR.",
-       lx + 18.0f, y + 198.0f, lw - 36.0f, 22.0f, 11.0f, pDim, AlLeft, false, false, true);
+       lx + 18.0f, y + 190.0f, lw - 36.0f, 30.0f, 11.0f, pDim, AlLeft, false, false, true);
 
   y = 410.0f;
   drawCard(g, lx, y, lw, 202.0f, L"Overlay de tradu\u00e7\u00e3o (title.game_vfs_overlay)");
@@ -300,11 +303,11 @@ void drawTranslationPage(gd::Graphics& g) {
   bulletLine(g, rx + 20.0f, y + 138.0f, rw - 40.0f,
              L"Conquistas do XEX ficam em ingl\u00eas; aqui aparecem em PT-BR.");
   text(g,
-       L"O launcher traz o overlay embutido e o extrai para traducao_ptbr ao lado do jogo; "
-       L"a ativa\u00e7\u00e3o \u00e9 autom\u00e1tica, salvo se voc\u00ea desligar o bot\u00e3o acima. "
-       L"Os .xen guardam os textos em blocos zlib quase sem espa\u00e7o livre: a ferramenta "
-       L"traduz s\u00f3 as strings que cabem no espa\u00e7o original (PT-BR \u2264 EN) e o restante "
-       L"permanece em ingl\u00eas. Tradu\u00e7\u00e3o parcial, n\u00e3o validada em gameplay.",
+       L"O overlay embutido \u00e9 extra\u00eddo para traducao_ptbr e ativado no TOML; ele s\u00f3 "
+       L"\u00e9 lido com user_language = 1 (pacote us). O modo in-place traduz o que cabe no slot "
+       L"original; o menu principal e alguns bot\u00f5es usam tradu\u00e7\u00f5es curtas manuais "
+       L"(PT_MANUAIS). Textos longos sem espa\u00e7o ficam em ingl\u00eas. Parcial, n\u00e3o "
+       L"validada em gameplay.",
        rx + 20.0f, y + 182.0f, rw - 40.0f, 112.0f, 11.5f, pDim, AlLeft, false, true);
 
   y = 482.0f;

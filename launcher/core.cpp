@@ -554,6 +554,20 @@ static const std::vector<int> kFpsOpts = {0, 30, 60, 75, 90, 120, 144, 165, 240,
 static const std::vector<int> kScaleOpts = {1, 2, 3, 4};
 static const std::vector<int> kAnisoOpts = {-1, 0, 1, 2, 3, 4, 5};
 
+// O jogo so traz os pacotes de idioma e/f/it/uk/us. Com user_language = 9 (ou 0
+// em Windows pt-BR, que resolve para 9) o titulo procura Packages\pg, que nao
+// existe, e o overlay PT-BR (Packages\us) nunca e lido. Fixa 1 (English/US) e
+// grava de volta no TOML quando o valor antigo era outro.
+void ensureBaseLanguage() {
+  if (g_set.user_language == 1) return;
+  g_set.user_language = 1;
+  TomlFile tf;
+  if (tf.load(g_tomlPath)) {
+    tf.setValue(L"runtime.kernel", L"user_language", L"1");
+    tf.save();
+  }
+}
+
 void loadSettings() {
   g_set = Settings();
   TomlFile tf;
@@ -589,6 +603,7 @@ void loadSettings() {
   if (g_set.sensitivity > 5.0) g_set.sensitivity = 5.0;
   g_set.deadzone_l = std::clamp(g_set.deadzone_l, 0.0, 0.50);
   g_set.deadzone_r = std::clamp(g_set.deadzone_r, 0.0, 0.50);
+  ensureBaseLanguage();
   refreshOverlayInfo();
 }
 
@@ -837,11 +852,10 @@ std::wstring settingValueText(SId id) {
 }
 
 void setUserLanguage(int lang) {
-  g_set.user_language = lang;
+  (void)lang;
+  g_set.user_language = 1;
   saveSettings();
-  if (lang == 0) g_status = L"Idioma do kernel: automático (idioma do Windows).";
-  else if (lang == 9) g_status = L"Idioma do kernel: Português (Brasil).";
-  else g_status = L"Idioma do kernel: English.";
+  g_status = L"Idioma base do jogo: English (1, pacote us). O texto PT-BR vem do overlay.";
 }
 
 // -------------------------------------------------------------------------------------------------

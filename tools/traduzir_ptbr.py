@@ -19,8 +19,10 @@ O que faz:
 
 Limitacao conhecida (por design): a traducao e PARCIAL. Textos em portugues costumam
 ser mais longos que os ingleses; os que nao cabem no slot original sao mantidos em
-ingles. O modo experimental --repack repactua o pool de strings de cada tabela dentro
-da mesma regiao para aplicar tambem traducoes maiores (nao validado em jogo).
+ingles, exceto um conjunto de textos de UI com traducao manual curta (PT_MANUAIS),
+como os rotulos do menu principal. O modo experimental --repack repactua o pool de
+strings de cada tabela dentro da mesma regiao para aplicar tambem traducoes maiores
+(nao validado em jogo).
 
 Uso:
   python tools/traduzir_ptbr.py                 # traduz (rede) e gera o overlay
@@ -66,6 +68,65 @@ USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 GLYPH_RE = re.compile("[\ue000-\ue0ff]")
 TOKEN_RE = re.compile(r"\{\s*G(\d+)\s*\}")
+
+# Traducoes manuais curtas para textos de UI que o tradutor automatico deixa
+# longos demais para o slot original (PT-BR <= EN). A chave e o texto mascarado
+# devolvido por split_edges() (sem U+200B e sem espacos nas pontas). O valor pode
+# usar {G0}..{G255} para os glifos da area privada, como no cache.
+PT_MANUAIS = {
+    # Menu principal e dialogos de save (aparecem no boot e na tela de titulo)
+    "New Story": "Novo Jogo",
+    "Chapter Select": "Capítulos",
+    "Downloadable Content": "Conteúdo para Baixar",
+    "Cancel load": "Cancelar",
+    "Unable to load DTR: Retribution game save.": "Não foi possível carregar o save do jogo.",
+    "Checking for downloadable content. Please wait.": "Verificando conteúdo. Aguarde.",
+    "Load successful.": "Jogo carregado.",
+    "No saved games present.": "Nenhum save encontrado.",
+    "Save cancelled.": "Save cancelado.",
+    "Unable to save DTR: Retribution game save.": "Não foi possível salvar o save do jogo.",
+    "Loading DTR: Retribution game save. Please wait.": "Carregando o save do jogo. Aguarde.",
+    "DTR: Retribution game saved.": "Jogo DTR: Retribution salvo.",
+    "Create DTR: Retribution game save?": "Criar save de DTR: Retribution?",
+    "Checking hard disk. Please wait.": "Verificando disco. Aguarde.",
+    # Menus e botoes comuns
+    "Camera Options": "Câmera",
+    "Gameplay Options": "Opções de Jogo",
+    "New gallery items have been unlocked in the Extras menu.": "Novos itens na galeria Extras.",
+    "Trial Mode Enabled": "Modo Demo Ativado",
+    "Resetting Menu System": "Reiniciando Menu",
+    "Start Game": "Começar",
+    "Start Demo": "Ver Demo",
+    "Important": "Atenção",
+    "Evidence locker": "Sala de Provas",
+    "Case files": "Casos",
+    "Start / Stop Playback": "Iniciar / Parar",
+    "Access downloadable content": "Acessar DLC",
+    "Disables Leaderboard ranking.": "Desativa ranking.",
+    "Available only on completed levels.": "Só em fases concluídas.",
+    "Some downloadable content is corrupt and cannot be used.": "Alguns conteúdos estão corrompidos.",
+    "Downloadable content that is being used is missing and will be disabled.":
+        "Conteúdo usado está ausente e será desativado.",
+    "Downloadable content that is being used will be disabled as you have not yet completed this level.":
+        "Conteúdo será desativado: fase não concluída.",
+    "Continue": "Seguir",
+    "Controls": "Comandos",
+    "Settings": "Ajustes",
+    "Main Menu": "Menu",
+    "New Game": "Jogar",
+    "Exit Game": "Sair",
+    "Exit": "Sair",
+    "Pause": "Pausa",
+    "Paused": "Pausa",
+    "Resume": "Seguir",
+    "Restart": "Resetar",
+    "Page 4": "Pág. 4",
+    "Page 5": "Pág. 5",
+    "Gun empty": "Sem balas",
+    "Headshots": "Na cabeça",
+    "Fire Rate": "Cadência",
+    "My Score": "Pontos",
+}
 
 # ---------------------------------------------------------------------------------------------
 # .xen: leitura, deteccao de tabelas e reconstrucao
@@ -306,13 +367,16 @@ def build_verdicts(unique: list, cache: dict) -> tuple:
         if not key:
             stats["ignorada_vazia"] += 1
             continue
-        entry = cache.get(key)
-        if not isinstance(entry, dict) or not isinstance(entry.get("pt"), str) or not entry["pt"]:
-            verdicts[src] = ("sem_traducao", None)
-            stats["sem_traducao"] += 1
-            continue
+        pt_raw = PT_MANUAIS.get(key)
+        if pt_raw is None:
+            entry = cache.get(key)
+            if not isinstance(entry, dict) or not isinstance(entry.get("pt"), str) or not entry["pt"]:
+                verdicts[src] = ("sem_traducao", None)
+                stats["sem_traducao"] += 1
+                continue
+            pt_raw = entry["pt"]
         src_glyphs = [ord(ch) - 0xE000 for ch in src if 0xE000 <= ord(ch) <= 0xE0FF]
-        body, err = decode_translation(entry["pt"], src_glyphs)
+        body, err = decode_translation(pt_raw, src_glyphs)
         if err:
             verdicts[src] = (err, None)
             stats[err] += 1

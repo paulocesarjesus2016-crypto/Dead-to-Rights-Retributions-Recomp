@@ -203,6 +203,7 @@ bool ensureEmbeddedRuntime(const std::wstring& dir, std::wstring* errPath = null
 bool hasEmbeddedOverlay();
 bool ensureEmbeddedOverlay(const std::wstring& overlayDir, std::wstring* errPath = nullptr);
 void syncOverlayPreference();
+void ensureBaseLanguage();
 
 // TOML (core.cpp)
 struct TomlFile {
