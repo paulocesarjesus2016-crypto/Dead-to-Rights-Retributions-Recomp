@@ -312,6 +312,7 @@ void drawTranslationPage(gd::Graphics& g) {
   strokeRound(g, rx + 18.0f, y + 46.0f, rw - 36.0f, 34.0f, 6.0f, gd::Color(255, 46, 52, 60), 1.0f);
   text(g, L"python tools\\traduzir_ptbr.py --out traducao_ptbr", rx + 30.0f, y + 46.0f, rw - 60.0f,
        34.0f, 12.0f, gd::Color(255, 220, 226, 232), AlLeft, true, false, true);
-  text(g, L"Requer Python 3 (somente biblioteca padr\u00e3o) e internet para o Google Translate.",
+  text(g, L"Requer Python 3 (somente biblioteca padr\u00e3o) e internet "
+          L"(Google Translate ou Bing, com --backend bing).",
        rx + 20.0f, y + 88.0f, rw - 40.0f, 32.0f, 11.0f, pDim, AlLeft, false, true);
 }

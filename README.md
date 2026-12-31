@@ -61,19 +61,26 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
 | --- | --- |
 | Launcher (UI, mensagens, abas) | 100% em PT-BR |
 | 50 troféus (nomes, descrições, ícones) | 100% em PT-BR |
-| Textos do jogo (`tools/traduzir_ptbr.py`) | **Parcial por design**; ferramenta pronta, overlay depende de executar a ferramenta com internet |
+| Textos do jogo (`tools/traduzir_ptbr.py`) | **Parcial por estrutura**: 1.362 das 3.803 strings traduzidas cabem no slot original (1.728 ocorrências em 13 arquivos); as demais ficam em inglês |
 
 O script `tools/traduzir_ptbr.py` (Python 3, somente biblioteca padrão):
 
 1. Lê os `.xen` de `game/Packages/us` (nunca altera `game/`).
 2. Localiza as tabelas de strings (13 pacotes com tabelas: 23 tabelas, 5.309 registros,
-   5.009 com texto, **3.827 strings únicas**; 2 pacotes stub vazios são ignorados).
-3. Traduz as strings únicas via Google Translate (`translate_a/single`), com cache em
-   `tools/.cache/traducao_ptbr.json`, removendo `U+200B` e mascarando os glifos
+   5.009 com texto, **3.827 strings únicas** — 3.803 elegíveis e 24 ignoradas por não
+   terem letras ou por usarem chaves literais; 2 pacotes stub vazios são ignorados).
+3. Traduz as strings únicas via **Google Translate** (`translate_a/single`, padrão) ou
+   **Bing Translator** (`--backend bing`, fallback quando o Google bloqueia com HTTP 429),
+   em lotes de marcadores HTML `<a i="N">...</a>` (até 850 caracteres por requisição;
+   strings com quebra de linha ou longas vão em requisição própria). Usa cache em
+   `tools/.cache/traducao_ptbr.json`, remove `U+200B` e mascara os glifos
    `U+E000..U+E0FF` como `{G0}`..`{G255}` (validados na volta).
-4. Aplica a tradução **in-place**, somente quando o texto em PT-BR cabe no mesmo slot
-   UTF-16 do original (atualiza `len` do registro e preenche o resto do slot com zeros).
-   Textos que não cabem permanecem em inglês — não há relocação de offsets nesta versão.
+4. Aplica a tradução **in-place estrita** por padrão, somente quando o texto em PT-BR
+   cabe no mesmo slot UTF-16 do original (atualiza `len` do registro e preenche o resto
+   do slot com zeros). Textos que não cabem permanecem em inglês.
+   - `--repack` (experimental, opt-in): repactua o pool de strings de cada tabela dentro
+     da mesma região (atualiza `f0`/`f1` dos registros e reaproveita o NUL das strings
+     vizinhas para registros vazios), aplicando também traduções maiores que o slot.
 5. Recompacta apenas o stream zlib 1 (nível 9), atualiza o tamanho comprimido no
    cabeçalho e preserva stream 2, padding e cauda byte a byte.
 6. Grava somente os `.xen` modificados em `traducao_ptbr/Packages/us/` e o relatório
@@ -82,21 +89,28 @@ O script `tools/traduzir_ptbr.py` (Python 3, somente biblioteca padrão):
 Como gerar e ativar:
 
 ```powershell
-python -X utf8 tools\traduzir_ptbr.py
-# opcoes: --offline (so cache), --dry-run (estatisticas), --workers N, --max-retries N
+python -X utf8 tools\traduzir_ptbr.py                  # Google Translate (padrao)
+python -X utf8 tools\traduzir_ptbr.py --backend bing   # Bing (fallback; usado no overlay atual)
+# opcoes: --offline (so cache), --dry-run (estatisticas), --workers N, --max-retries N,
+#         --no-batch, --repack (experimental), --out PASTA
 ```
 
 Depois, na aba **Tradução** do launcher, ative **Ativar overlay ao iniciar o jogo**
 (grava `title.game_vfs_overlay = "<raiz>\\traducao_ptbr"`).
 
-**Status real da tradução do jogo:** parcial e não validada em gameplay. Com as 338
-traduções que ficaram em cache durante o desenvolvimento, 97 strings únicas (116
-ocorrências, em 7 arquivos) couberam no slot original — cerca de 29% das traduções
-disponíveis; o restante não cabe sem compactar os pools de strings. Durante o
-empacotamento desta versão o endpoint público do Google passou a responder **HTTP 429**
-(limite de requisições), então **nenhum overlay completo foi gerado** em `traducao_ptbr/`.
-O script retoma de onde parou pelo cache: basta rodá-lo de novo quando a rede permitir.
-A qualidade da tradução automática não foi revisada.
+**Status real da tradução do jogo:** parcial e não validada em gameplay. As 3.803
+strings elegíveis foram traduzidas (3.801 chaves distintas no cache, 0 sem tradução):
+**1.362 cabem no slot original** (1.728 ocorrências em 13 arquivos = 34,5% dos 5.009
+registros com texto), 414 são idênticas ao inglês (nomes próprios etc.) e **2.027 não
+cabem** no slot (tradução mais longa que o original) e permanecem em inglês. O overlay
+estrito foi validado byte a byte (slots, `len`, cabeçalho, stream 2 e cauda), e
+`game/Packages/us` não foi alterado. A tradução foi obtida via **Bing Translator**
+(`--backend bing`, 3.268 strings em 315 tarefas, 0 falhas, ~320 s) porque o Google
+Translate bloqueou as requisições com **HTTP 429** durante a geração; a qualidade da
+tradução automática não foi revisada. O modo experimental `--repack` eleva a cobertura
+para **1.985 ocorrências** (+257, +14,9%) repactuando 4 tabelas, com validação
+estrutural offline OK, mas **não foi validado em gameplay** e não é o overlay ativado
+por padrão.
 
 ## Estrutura do repositório
 
@@ -172,12 +186,17 @@ ficar na raiz do projeto ou em `launcher\build\`.
 - **Verificado**: build do launcher e do jogo (EXIT=0); testes funcionais do launcher por
   mensagens de janela (`PostMessage`) — abas, alternância de gráficos/controles, gravação
   do TOML, perfil de baixo consumo, troféus (desbloquear/bloquear/todos/zerar, som,
-  persistência INI), idioma 1↔9, toggle de overlay, modal Sobre, minimizar/maximizar e
-  **JOGAR** (processo do jogo iniciado com `--game_data_root` e encerrado em seguida);
-  auditoria AVX do executável (0 instruções VEX); ferramenta de tradução em modo offline
-  (116 ocorrências em 7 arquivos, validação byte a byte de slots, `len`, cabeçalho e
-  stream 2) e tratamento de HTTP 429 com retomada por cache.
+  persistência INI), idioma 1↔9, toggle de overlay (liga/desliga/religa gravando
+  `game_vfs_overlay`), modal Sobre, minimizar/maximizar e **JOGAR** (processo do jogo
+  iniciado com `--game_data_root` e encerrado em seguida); auditoria AVX do executável
+  (0 instruções VEX); ferramenta de tradução: execução online via Bing (3.268 strings,
+  0 falhas, cache completo com 3.801 chaves), geração do overlay estrito (13 arquivos,
+  1.728 ocorrências) e validação byte a byte de slots, `len`, cabeçalho, stream 2 e
+  cauda; roundtrip sem mudanças OK nos 27 `.xen` reais; `--repack` experimental validado
+  byte a byte offline (4 tabelas repactadas, 1.985 ocorrências); retomada por cache e
+  tratamento de HTTP 429 testados.
 - **Não verificado**: clique físico com mouse real (a sessão estava em outro app
   fullscreen; os testes usaram mensagens equivalentes), validação do overlay de tradução
-  em gameplay (o jogo não foi reaberto após a geração do overlay) e tradução completa
-  (bloqueada por HTTP 429; limitação de tamanho é estrutural nesta versão).
+  em gameplay (o jogo não foi reaberto após a geração do overlay), validação do modo
+  `--repack` em gameplay e qualidade/revisão da tradução automática; a tradução do jogo
+  é parcial por limitação estrutural (2.027 strings traduzidas não cabem no slot).

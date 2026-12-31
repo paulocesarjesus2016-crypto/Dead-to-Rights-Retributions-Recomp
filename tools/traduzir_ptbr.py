@@ -5,8 +5,10 @@
 O que faz:
   * le os pacotes .xen de game/Packages/us (somente leitura);
   * localiza as tabelas de strings dentro do primeiro stream comprimido (zlib);
-  * traduz as strings unicas via Google Translate (translate_a/single) com cache em
-    disco, mascara glifos especiais (U+E000..U+E0FF -> {G0}..) e remove U+200B;
+  * traduz as strings unicas via Google Translate (translate_a/single) - ou Bing
+    Translator (--backend bing, fallback quando o Google bloqueia) - em lotes de
+    marcadores HTML, com cache em disco, mascara glifos especiais
+    (U+E000..U+E0FF -> {G0}..) e remove U+200B;
   * aplica a traducao NO MESMO SLOT UTF-16 da string original quando ela cabe no
     orcamento de caracteres original (traducao in-place, sem mover offsets);
   * recompacta apenas o stream 1 (zlib nivel 9), atualiza o tamanho comprimido no
@@ -16,12 +18,15 @@ O que faz:
 
 Limitacao conhecida (por design): a traducao e PARCIAL. Textos em portugues costumam
 ser mais longos que os ingleses; os que nao cabem no slot original sao mantidos em
-ingles. Nao ha relocacao de offsets nesta versao.
+ingles. O modo experimental --repack repactua o pool de strings de cada tabela dentro
+da mesma regiao para aplicar tambem traducoes maiores (nao validado em jogo).
 
 Uso:
   python tools/traduzir_ptbr.py                 # traduz (rede) e gera o overlay
+  python tools/traduzir_ptbr.py --backend bing  # usa o Bing Translator como tradutor
   python tools/traduzir_ptbr.py --offline       # usa apenas o cache local
   python tools/traduzir_ptbr.py --dry-run       # so calcula estatisticas
+  python tools/traduzir_ptbr.py --offline --repack  # overlay experimental (repack)
   python tools/traduzir_ptbr.py --workers 1 --max-retries 3
 """
 
@@ -29,6 +34,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import html
+import http.cookiejar
 import json
 import os
 import re
@@ -51,6 +58,8 @@ XEN_HEADER = 0x190
 OFF_COMP1, OFF_UNCOMP1 = 0x140, 0x144
 OFF_UNCOMP2, OFF_COMP2 = 0x178, 0x188
 API_URL = "https://translate.googleapis.com/translate_a/single"
+BING_PAGE = "https://www.bing.com/translator"
+BING_API = "https://www.bing.com/ttranslatev3?isVertical=1&IG={ig}&IID={iid}"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 GLYPH_RE = re.compile("[\ue000-\ue0ff]")
@@ -294,7 +303,7 @@ def build_verdicts(unique: list, cache: dict) -> tuple:
             stats["igual"] += 1
             continue
         if utf16_len(final) > utf16_len(src):
-            verdicts[src] = ("nao_cabe", None)
+            verdicts[src] = ("nao_cabe", final)
             stats["nao_cabe"] += 1
             continue
         verdicts[src] = ("ok", final)
@@ -326,89 +335,306 @@ def save_cache(path: str, cache: dict) -> None:
     os.replace(tmp, path)
 
 
-def fetch_translation(text: str, timeout: float) -> str:
-    params = [("client", "gtx"), ("sl", "en"), ("tl", "pt-BR"), ("dt", "t"), ("q", text)]
+def _post_translate(params: list, timeout: float):
     data = urllib.parse.urlencode(params).encode("utf-8")
     req = urllib.request.Request(API_URL, data=data, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def fetch_translation(text: str, timeout: float) -> str:
+    payload = _post_translate(
+        [("client", "gtx"), ("sl", "en"), ("tl", "pt-BR"), ("dt", "t"), ("q", text)], timeout)
     out = "".join(seg[0] for seg in payload[0] if seg and seg[0])
     if not out.strip():
         raise ValueError("resposta vazia do tradutor")
     return out
 
 
+def build_batch_query(texts: list) -> str:
+    return "".join('<a i="%d">%s</a>' % (i, html.escape(t, quote=False))
+                   for i, t in enumerate(texts))
+
+
+def parse_batch_html(full: str, count: int) -> list:
+    """Extrai as `count` traducoes de uma resposta HTML com marcadores <a i="N">.</a>."""
+    pairs = re.findall(r'<a i="(\d+)">(.*?)</a>', full, flags=re.S)
+    leftover = re.sub(r'<a i="\d+">.*?</a>', "", full, flags=re.S).strip()
+    if leftover or len(pairs) != count:
+        raise ValueError("lote html fora do formato esperado")
+    out = {}
+    for idx_s, content in pairs:
+        idx = int(idx_s)
+        if idx in out or not 0 <= idx < count:
+            raise ValueError("lote html com indices duplicados/fora do range")
+        out[idx] = html.unescape(content)
+    return [out[i] for i in range(count)]
+
+
+def fetch_batch(texts: list, timeout: float) -> list:
+    """Traduz varias strings numa requisicao usando marcadores HTML <a i="N">...</a>."""
+    payload = _post_translate(
+        [("client", "gtx"), ("sl", "en"), ("tl", "pt-BR"), ("dt", "t"),
+         ("format", "html"), ("q", build_batch_query(texts))], timeout)
+    full = "".join(seg[0] for seg in payload[0] if seg and seg[0])
+    return parse_batch_html(full, len(texts))
+
+
+class BingSessionError(Exception):
+    """Sessao/token do Bing expirou ou a pagina mudou; a sessao e renovada."""
+
+
+class BingBackend:
+    """Backend alternativo via endpoint publico do Bing Translator (ttranslatev3).
+
+    Usado como fallback quando o Google Translate bloqueia (HTTP 429). Traduz para
+    'pt' (portugues) em vez de 'pt-BR'; cada thread mantem a propria sessao
+    (cookies + token da pagina /translator), renovada a cada 30 min ou quando o
+    Bing responde com statusCode de erro.
+    """
+
+    name = "bing"
+
+    def __init__(self, page_url: str = BING_PAGE):
+        self.page_url = page_url
+        self._local = threading.local()
+
+    def _session(self, timeout: float) -> dict:
+        sess = getattr(self._local, "sess", None)
+        if sess is not None and time.time() - sess["ts"] < 1800:
+            return sess
+        cj = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        opener.addheaders = [("User-Agent", USER_AGENT),
+                             ("Accept-Language", "en-US,en;q=0.9")]
+        page = opener.open(self.page_url, timeout=timeout).read().decode("utf-8", "replace")
+        m_ig = re.search(r'IG:"([^"]+)"', page)
+        m_iid = re.search(r'data-iid="(translator\.\d+)"', page)
+        m_ap = re.search(r'params_AbusePreventionHelper\s*=\s*\[(\d+),"([^"]+)",(\d+)\]', page)
+        if not (m_ig and m_iid and m_ap):
+            raise BingSessionError("pagina do Bing sem os parametros esperados")
+        sess = {"opener": opener, "ig": m_ig.group(1), "iid": m_iid.group(1),
+                "key": m_ap.group(1), "token": m_ap.group(2), "ts": time.time()}
+        self._local.sess = sess
+        return sess
+
+    def _request(self, text: str, timeout: float) -> str:
+        sess = self._session(timeout)
+        url = BING_API.format(ig=urllib.parse.quote(sess["ig"], safe=""),
+                              iid=urllib.parse.quote(sess["iid"], safe=""))
+        data = urllib.parse.urlencode([
+            ("fromLang", "en"), ("to", "pt"),
+            ("tryFetchingGenderDebiasedTranslations", "true"),
+            ("text", text), ("token", sess["token"]), ("key", sess["key"]),
+        ]).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": self.page_url, "Origin": "https://www.bing.com",
+            "User-Agent": USER_AGENT})
+        try:
+            with sess["opener"].open(req, timeout=timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (400, 401, 403):
+                self._local.sess = None
+                raise BingSessionError(f"bing HTTP {exc.code}") from exc
+            raise
+        if not isinstance(payload, list) or not payload:
+            code = payload.get("statusCode") if isinstance(payload, dict) else None
+            if code == 400:
+                # texto grande demais (>1000 caracteres) ou invalido: nao adianta trocar sessao
+                raise ValueError("bing statusCode 400")
+            self._local.sess = None
+            raise BingSessionError(f"bing statusCode {code}")
+        try:
+            out = payload[0]["translations"][0]["text"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError("resposta do Bing fora do formato") from exc
+        if not isinstance(out, str) or not out.strip():
+            raise ValueError("resposta vazia do tradutor")
+        return out
+
+    def fetch_single(self, text: str, timeout: float) -> str:
+        return self._request(text, timeout)
+
+    def fetch_batch(self, texts: list, timeout: float) -> list:
+        # cada item vira uma linha marcada; o Bing preserva <a i="N">...</a> e as quebras
+        q = "\n".join('<a i="%d">%s</a>' % (i, html.escape(t, quote=False))
+                      for i, t in enumerate(texts))
+        out = self._request(q, timeout)
+        return parse_batch_html(out, len(texts))
+
+
+class GoogleBackend:
+    name = "google"
+
+    def fetch_single(self, text: str, timeout: float) -> str:
+        return fetch_translation(text, timeout)
+
+    def fetch_batch(self, texts: list, timeout: float) -> list:
+        return fetch_batch(texts, timeout)
+
+
+def make_backend(name: str):
+    return BingBackend() if name == "bing" else GoogleBackend()
+
+
+BATCH_MAX_ITEMS = 25
+# O Bing recusa (statusCode 400) o campo text com mais de 1000 caracteres; 850 da margem
+# para tags, escapes HTML e quebras de linha. O Google tambem aceita lotes desse tamanho.
+BATCH_MAX_CHARS = 850
+
+
+def make_batches(keys: list) -> tuple:
+    """Separa chaves em lotes HTML e em strings que precisam de requisicao individual
+    (com quebra de linha ou muito longas). O custo de cada item e o tamanho real dele
+    no lote (tag <a i="N"></a>, texto escapado e quebra de linha)."""
+    batchable, singles = [], []
+    for k in keys:
+        if "\n" in k or "\r" in k or len(k) > 350:
+            singles.append(k)
+        else:
+            batchable.append(k)
+    batches, cur, cur_len = [], [], 0
+
+    def item_cost(k, idx):
+        esc = html.escape(k, quote=False)
+        return len('<a i="">') + len(str(idx)) + len(esc) + len("</a>") + 1
+
+    for k in batchable:
+        cost = item_cost(k, len(cur))
+        if cur and (len(cur) >= BATCH_MAX_ITEMS or cur_len + cost > BATCH_MAX_CHARS):
+            batches.append(cur)
+            cur, cur_len = [], 0
+            cost = item_cost(k, 0)
+        cur.append(k)
+        cur_len += cost
+    if cur:
+        batches.append(cur)
+    return batches, singles
+
+
 def translate_missing(keys: list, cache: dict, cache_path: str, workers: int,
-                      timeout: float, retries: int) -> dict:
+                      timeout: float, retries: int, use_batch: bool = True,
+                      backend: str = "google") -> dict:
     """Traduz as chaves ausentes do cache. Devolve estatisticas da rede."""
     result = {"pedidas": len(keys), "obtidas": 0, "falhas": 0, "abortadas": 0,
-              "rede_indisponivel": False}
+              "lotes": 0, "lotes_ok": 0, "rede_indisponivel": False}
     if not keys:
         return result
+    bk = make_backend(backend)
+    bk_single, bk_batch = bk.fetch_single, bk.fetch_batch
+    abort_after = 2 if backend == "google" else max(6, workers * 2)
     lock = threading.Lock()
     abort = threading.Event()
     state = {"streak": 0, "desde_save": 0}
 
-    def one(key: str):
-        if abort.is_set():
-            return key, None, "abortado"
-        delay = 2.0
+    if use_batch:
+        batches, singles = make_batches(keys)
+    else:
+        batches, singles = [], list(keys)
+    tasks = [("batch", b) for b in batches] + [("single", k) for k in singles]
+    result["lotes"] = len(batches)
+
+    def call(fn, payload, is_batch: bool):
+        """Chama fn(payload, timeout) com retentativas. Devolve (valor, erro)."""
+        delay = 1.5
         last_err = ""
-        for attempt in range(retries + 1):
+        for _ in range(retries + 1):
             if abort.is_set():
-                return key, None, "abortado"
+                return None, "abortado"
             try:
-                pt = fetch_translation(key, timeout)
+                val = fn(payload, timeout)
                 with lock:
                     state["streak"] = 0
-                return key, pt, None
+                return val, None
             except urllib.error.HTTPError as exc:
                 last_err = f"HTTP {exc.code}"
                 if exc.code == 429:
                     with lock:
                         state["streak"] += 1
-                        if state["streak"] >= max(6, workers * 3):
+                        blocked = state["streak"] >= abort_after
+                        if blocked:
                             abort.set()
+                    if blocked:
+                        return None, last_err
                     retry_after = exc.headers.get("Retry-After") if exc.headers else None
                     wait = float(retry_after) if retry_after and retry_after.isdigit() else delay
-                    if abort.is_set():
-                        return key, None, last_err
-                    time.sleep(min(wait, 20.0))
+                    time.sleep(min(wait, 30.0))
                 elif 500 <= exc.code < 600:
                     time.sleep(delay)
                 else:
-                    return key, None, last_err
+                    return None, last_err
+            except ValueError as exc:
+                if is_batch:
+                    return None, "parse"
+                last_err = str(exc)
+                return None, last_err
             except Exception as exc:  # timeout, DNS, JSON invalido...
                 last_err = type(exc).__name__
                 time.sleep(delay)
             delay = min(delay * 2.0, 20.0)
-        with lock:
-            state["streak"] += 1
-            if state["streak"] >= max(6, workers * 3):
-                abort.set()
-        return key, None, last_err
+        return None, last_err
+
+    def do_single(key: str):
+        val, err = call(bk_single, key, False)
+        if val is not None and val.strip():
+            return key, val, None
+        return key, None, err or "vazio"
+
+    def do_batch(items: list, depth: int = 0):
+        if abort.is_set():
+            return [(k, None, "abortado") for k in items]
+        vals, err = call(bk_batch, items, True)
+        if vals is not None:
+            out = []
+            for k, v in zip(items, vals):
+                if v and v.strip():
+                    out.append((k, v, None))
+                else:
+                    out.append((k, None, "vazio"))
+            return out
+        if err == "abortado" or abort.is_set() or err != "parse":
+            return [(k, None, err) for k in items]
+        # formato inesperado: divide o lote; em ultimo caso, requisicoes individuais
+        if len(items) > 1 and depth < 2:
+            mid = len(items) // 2
+            return do_batch(items[:mid], depth + 1) + do_batch(items[mid:], depth + 1)
+        return [do_single(k) for k in items]
+
+    def run_task(task):
+        kind, payload = task
+        if kind == "batch":
+            return do_batch(payload)
+        return [do_single(payload)]
 
     t0 = time.time()
-    done = 0
+    done_tasks = 0
+    total_tasks = len(tasks)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = [pool.submit(one, k) for k in keys]
+        futures = [pool.submit(run_task, task) for task in tasks]
         for fut in concurrent.futures.as_completed(futures):
-            key, pt, err = fut.result()
-            done += 1
+            items = fut.result()
+            done_tasks += 1
             with lock:
-                if pt is not None:
-                    cache[key] = {"pt": pt}
-                    result["obtidas"] += 1
-                    state["desde_save"] += 1
-                elif err == "abortado":
-                    result["abortadas"] += 1
-                else:
-                    result["falhas"] += 1
+                any_ok = False
+                for key, pt, err in items:
+                    if pt is not None:
+                        cache[key] = {"pt": pt}
+                        result["obtidas"] += 1
+                        any_ok = True
+                    elif err == "abortado":
+                        result["abortadas"] += 1
+                    else:
+                        result["falhas"] += 1
+                if any_ok:
+                    result["lotes_ok"] += 1
+                state["desde_save"] += sum(1 for _, pt, _ in items if pt is not None)
                 if state["desde_save"] >= 25:
                     save_cache(cache_path, cache)
                     state["desde_save"] = 0
-            if done % 100 == 0 or done == len(keys):
-                print(f"  traducao: {done}/{len(keys)} obtidas={result['obtidas']} "
+            if done_tasks % 5 == 0 or done_tasks == total_tasks or total_tasks <= 10:
+                print(f"  traducao: {done_tasks}/{total_tasks} tarefas | obtidas={result['obtidas']} "
                       f"falhas={result['falhas']} abortadas={result['abortadas']} "
                       f"({time.time() - t0:.1f}s)", flush=True)
     save_cache(cache_path, cache)
@@ -421,8 +647,68 @@ def translate_missing(keys: list, cache: dict, cache_path: str, workers: int,
 # ---------------------------------------------------------------------------------------------
 
 
-def apply_to_file(name: str, raw: bytes, verdicts: dict, stats: Counter) -> tuple:
-    """Aplica as traducoes no stream 1. Devolve (bytes_novos, ocorrencias_aplicadas, parsed)."""
+def select_repack(recs: list, verdicts: dict, budget: int) -> dict:
+    """Escolhe, por tabela, as traducoes que entram no pool repactado.
+
+    O orcamento e a soma dos espacos livres da tabela (gaps). Traducoes que encolhem
+    (delta <= 0) entram sempre e liberam espaco; as que crescem (delta > 0) sao
+    escolhidas por menor delta (mais ocorrencias primeiro no empate) ate o limite.
+    """
+    groups = {}
+    for r in recs:
+        if r["len"] == 0:
+            continue
+        src = r["text"]
+        if src in groups:
+            info = groups[src]
+            if info is not None:
+                groups[src] = (info[0], info[1], info[2] + 1)
+            continue
+        verdict, text = verdicts.get(src, ("sem_traducao", None))
+        if text is None:
+            groups[src] = None
+            continue
+        delta = utf16_len(text) - utf16_len(src)
+        if delta > 0 and verdict != "nao_cabe":
+            groups[src] = None
+        else:
+            groups[src] = (text, delta, 1)
+    chosen = {}
+    credit = 0
+    for src, info in groups.items():
+        if info is None:
+            continue
+        text, delta, occ = info
+        if delta <= 0:
+            chosen[src] = text
+            credit += -delta * occ
+    cap = budget + credit
+    spent = 0
+    positives = []
+    for src, info in groups.items():
+        if info is None:
+            continue
+        text, delta, occ = info
+        if delta > 0:
+            positives.append((delta, -occ, src, text))
+    positives.sort()
+    for delta, neg_occ, src, text in positives:
+        cost = delta * (-neg_occ)
+        if spent + cost <= cap:
+            spent += cost
+            chosen[src] = text
+    return chosen
+
+
+def apply_to_file(name: str, raw: bytes, verdicts: dict, stats: Counter,
+                  repack: bool = False) -> tuple:
+    """Aplica as traducoes no stream 1. Devolve (bytes_novos, ocorrencias_aplicadas, parsed).
+
+    repack=False: in-place estrito (so strings que cabem no proprio slot).
+    repack=True: experimental; repactua o pool de cada tabela dentro da mesma regiao
+    (atualiza f0/f1 de todos os registros e reaproveita o NUL das strings vizinhas
+    para os registros vazios). Nao validado em jogo.
+    """
     parsed = parse_xen(raw)
     blob = bytearray(parsed["streams"][0]["blob"])
     tables = detect_tables(bytes(blob))
@@ -430,7 +716,53 @@ def apply_to_file(name: str, raw: bytes, verdicts: dict, stats: Counter) -> tupl
     for table in tables:
         recs = table["records"]
         region_start = table["start"] + 24 * table["count"]
-        # intervalos de todas as strings nao vazias para detectar sobreposicao
+        nonempty = [r for r in recs if r["len"] > 0]
+        if repack and nonempty:
+            min_sp = min(r["sp"] for r in nonempty)
+            last_end = max(r["end"] for r in nonempty)
+            pack_start = max(region_start, min_sp)
+            capacity = last_end - pack_start
+            used = sum(r["end"] - r["sp"] for r in nonempty)
+            budget = capacity - used
+            if capacity > 0 and budget >= 0:
+                chosen = select_repack(recs, verdicts, budget)
+                layout = {}
+                cursor = pack_start
+                for r in nonempty:
+                    text = chosen.get(r["text"], r["text"])
+                    nlen = utf16_len(text)
+                    layout[r["pos"]] = (cursor, nlen, text)
+                    cursor += 2 * (nlen + 1)
+                if cursor <= last_end:
+                    cur_end = None
+                    for r in recs:
+                        if r["len"] > 0:
+                            sp, nlen, text = layout[r["pos"]]
+                            blob[sp:sp + 2 * (nlen + 1)] = text.encode("utf-16-be") + b"\x00\x00"
+                            struct.pack_into(">I", blob, r["pos"], sp - table["base"])
+                            struct.pack_into(">I", blob, r["pos"] + 4, nlen)
+                            cur_end = sp + 2 * (nlen + 1)
+                            if r["text"] in chosen:
+                                applied += 1
+                                stats["repack_traduzida"] += 1
+                            else:
+                                stats["repack_reposicionada"] += 1
+                        else:
+                            new_sp = (cur_end - 2) if cur_end is not None else table["base"]
+                            struct.pack_into(">I", blob, r["pos"], new_sp - table["base"])
+                            blob[new_sp:new_sp + 2] = b"\x00\x00"
+                    if cursor < last_end:
+                        blob[cursor:last_end] = b"\x00" * (last_end - cursor)
+                    blob_now = bytes(blob)
+                    for r in recs:
+                        nr = read_record(blob_now, table["base"], r["pos"])
+                        want = chosen.get(r["text"], r["text"]) if r["len"] > 0 else ""
+                        if nr is None or nr["text"] != want:
+                            raise XenError(f"repack: validacao falhou em {name} ({r['pos']:#x})")
+                    stats["tabelas_repactadas"] += 1
+                    continue
+                stats["repack_sem_espaco"] += 1
+        # in-place estrito
         spans = sorted((r["sp"], r["end"], r["pos"]) for r in recs if r["len"] > 0)
         overlap = set()
         for (s1, e1, p1), (s2, e2, p2) in zip(spans, spans[1:]):
@@ -476,10 +808,17 @@ def main(argv=None) -> int:
                     help="pasta de saida do overlay (padrao: traducao_ptbr)")
     ap.add_argument("--cache", default=os.path.join(SCRIPT_DIR, ".cache", "traducao_ptbr.json"),
                     help="arquivo de cache de traducoes (padrao: tools/.cache/traducao_ptbr.json)")
+    ap.add_argument("--backend", choices=("google", "bing"), default="google",
+                    help="servico de traducao: google (padrao) ou bing (fallback)")
     ap.add_argument("--workers", type=int, default=2, help="threads de traducao (padrao: 2)")
-    ap.add_argument("--timeout", type=float, default=20.0, help="timeout HTTP em segundos")
-    ap.add_argument("--max-retries", type=int, default=3, help="tentativas por string")
+    ap.add_argument("--timeout", type=float, default=20.0, help="timeout HTTP (e timeout da pagina Bing) em segundos")
+    ap.add_argument("--max-retries", type=int, default=3, help="tentativas por requisicao")
+    ap.add_argument("--no-batch", action="store_true",
+                    help="uma string por requisicao (sem lotes HTML; gasta mais requisicoes)")
     ap.add_argument("--offline", action="store_true", help="nao acessa a rede; usa so o cache")
+    ap.add_argument("--repack", action="store_true",
+                    help="experimental: repactua o pool de strings de cada tabela para aplicar "
+                         "traducoes maiores que o slot original (nao validado em jogo)")
     ap.add_argument("--dry-run", action="store_true", help="calcula estatisticas sem gravar overlay")
     args = ap.parse_args(argv)
 
@@ -556,11 +895,15 @@ def main(argv=None) -> int:
                if not (isinstance(cache.get(k), dict) and isinstance(cache[k].get("pt"), str))]
     print(f"Strings elegiveis: {len(eligible_keys)} | no cache: "
           f"{len(eligible_keys) - len(missing)} | faltando: {len(missing)}")
-    net = {"pedidas": 0, "obtidas": 0, "falhas": 0, "abortadas": 0, "rede_indisponivel": False}
+    net = {"pedidas": 0, "obtidas": 0, "falhas": 0, "abortadas": 0, "lotes": 0, "lotes_ok": 0,
+           "rede_indisponivel": False}
     if missing and not args.offline:
-        print(f"Traduzindo {len(missing)} strings (workers={max(1, args.workers)})...", flush=True)
+        print(f"Traduzindo {len(missing)} strings (backend={args.backend}, "
+              f"workers={max(1, args.workers)}, lotes={'nao' if args.no_batch else 'sim'})...",
+              flush=True)
         net = translate_missing(missing, cache, cache_path, max(1, args.workers),
-                                args.timeout, max(0, args.max_retries))
+                                args.timeout, max(0, args.max_retries),
+                                use_batch=not args.no_batch, backend=args.backend)
         if net["rede_indisponivel"]:
             print("AVISO: tradutor bloqueou as requisicoes (HTTP 429). "
                   "As strings ja traduzidas ficaram no cache; rode de novo mais tarde.")
@@ -570,9 +913,8 @@ def main(argv=None) -> int:
                      if not (isinstance(cache.get(k), dict) and isinstance(cache[k].get("pt"), str))]
     print(f"Strings ainda sem traducao no cache: {len(still_missing)}")
 
-    # 3) veredito por string unica
+    # 3) veredito por string unica (build_verdicts ja contabiliza as ignoradas)
     verdicts, vstats = build_verdicts(unique_order, cache)
-    vstats.update(skip_stats)
     oc = Counter()
     for src in unique_order:
         verdict, _ = verdicts.get(src, ("ignorada", None))
@@ -594,7 +936,8 @@ def main(argv=None) -> int:
         if not info["tables"]:
             continue
         try:
-            new_raw, applied, parsed = apply_to_file(name, info["raw"], verdicts, vstats)
+            new_raw, applied, parsed = apply_to_file(name, info["raw"], verdicts, vstats,
+                                                     repack=args.repack)
         except XenError as exc:
             print(f"ERRO ao processar {name}: {exc}", file=sys.stderr)
             report_files.append({"arquivo": name, "erro": str(exc)})
@@ -623,6 +966,8 @@ def main(argv=None) -> int:
         "ferramenta": "tools/traduzir_ptbr.py",
         "data_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "modo": "dry-run" if args.dry_run else ("offline" if args.offline else "online"),
+        "backend": None if args.offline else args.backend,
+        "repack": bool(args.repack),
         "jogo_dir": game_dir,
         "saida_dir": out_dir,
         "arquivos_xen": len(files),
