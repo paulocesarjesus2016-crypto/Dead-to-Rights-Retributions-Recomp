@@ -1,0 +1,47 @@
+# Perfil de baixo consumo - Dead to Rights: Retribution (Recomp PC)
+#
+# Copie este arquivo para out\build\win-amd64\Release\DeadToRightsRecomp.toml
+# ou use o botao "Aplicar perfil de baixo consumo" na aba Graficos do launcher.
+# O TOML fica ao lado de DeadToRightsRecomp.exe e e lido ao iniciar o jogo.
+
+[ui]
+aspect_ratio = "16:9"
+fullscreen = true
+# Vazio = usa ui.video_mode_* (padrao 1280x720 a 60 Hz), menor custo de GPU.
+resolution = ""
+
+[gpu]
+driver = "d3d12"
+vsync = true
+frame_limit = 60.0
+vblank_rate = 0.0
+# Escala 1x1 (sem renderizar em resolucao maior), sem anisotropico.
+resolution_scale_x = 1
+resolution_scale_y = 1
+anisotropic_override = 0
+
+[gpu.xenos]
+native_2x_msaa = false
+async_shader_compilation = false
+half_pixel_offset = false
+
+[gpu.d3d12]
+allow_tearing = false
+
+[hid]
+mnk_mode = false
+mnk_mouse = false
+mnk_passthrough = false
+mnk_sensitivity = 1.0
+vibration = true
+left_stick_deadzone = 0.0
+right_stick_deadzone = 0.0
+
+[runtime.kernel]
+# 1 = English, 9 = Portugues (Brasil). 0 = idioma do Windows.
+user_language = 9
+
+[title]
+# Pasta do overlay de traducao (deixe vazio para desativar). Exemplo:
+# game_vfs_overlay = "E:\\DeadToRightsRecomp\\traducao_ptbr"
+game_vfs_overlay = ""

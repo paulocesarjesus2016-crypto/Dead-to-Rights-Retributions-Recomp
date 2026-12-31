@@ -1,0 +1,38 @@
+// Recursos do DeadToRightsLauncher.exe (icone, manifesto, versao e arte embutida).
+101 ICON "app.ico"
+
+// Arte do painel (base.png: 1344x756 RGBA, painel arredondado + sombra), sprite sheet 10x5
+// dos 50 trofeus (64 px por icone) e catalogo PT-BR (id|pontos|icone|nome|descricao).
+102 RCDATA "art\\base.png"
+103 RCDATA "art\\trophies.png"
+104 RCDATA "data\\trofeus_ptbr.tsv"
+
+1 24 "app.manifest"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "DeadToRightsRecomp"
+            VALUE "FileDescription", "Dead to Rights: Retribution - Launcher Nativo PT-BR"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "DeadToRightsLauncher"
+            VALUE "OriginalFilename", "DeadToRightsLauncher.exe"
+            VALUE "ProductName", "Dead to Rights: Retribution Recomp"
+            VALUE "ProductVersion", "1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

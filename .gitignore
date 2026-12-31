@@ -1,0 +1,23 @@
+# Dados do jogo original (nao redistribuir)
+/game/
+
+# Build do jogo recompilado e codigo gerado pelo ReXGlue
+/out/
+/generated/
+
+# Launcher: artefatos de build e executavel gerado
+/launcher/build/
+/DeadToRightsLauncher.exe
+/DeadToRightsLauncher.ini
+
+# Traducao gerada / cache da ferramenta
+/traducao_ptbr/
+/tools/.cache/
+/tools/__pycache__/
+__pycache__/
+
+# Logs e copias de trabalho
+/build-release.log
+/codegen.log
+/codegen.out
+/metadata_pt/

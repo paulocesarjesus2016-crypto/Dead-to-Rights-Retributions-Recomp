@@ -1,0 +1,899 @@
+// DeadToRightsLauncher - nucleo: utilitarios, TOML, configuracoes, trofeus, som e INI.
+#include "common.h"
+
+// -------------------------------------------------------------------------------------------------
+// Estado global
+// -------------------------------------------------------------------------------------------------
+HINSTANCE g_inst = nullptr;
+HWND g_hwnd = nullptr;
+std::wstring g_exeDir;
+std::wstring g_rootDir;
+std::wstring g_gameDir;
+std::wstring g_gameExe;
+std::wstring g_tomlPath;
+std::wstring g_iniPath;
+std::wstring g_overlayDir;
+std::wstring g_overlayToml;
+int g_tab = 0;
+bool g_modalAbout = false;
+Settings g_set;
+std::vector<Trophy> g_trophies;
+std::set<int> g_unlocked;
+int g_selectedTrophy = 0;
+bool g_soundOn = true;
+std::vector<uint8_t> g_unlockWav;
+int g_hoverId = H_None;
+int g_hoverParam = 0;
+std::vector<Hit> g_hits;
+double g_dpiScale = 1.0;
+double g_scale = 1.0;
+double g_offX = 0.0, g_offY = 0.0;
+int g_curW = 1344, g_curH = 756;
+gd::Bitmap* g_baseImg = nullptr;
+gd::Bitmap* g_sheetImg = nullptr;
+gd::FontFamily* g_famUi = nullptr;
+gd::FontFamily* g_famSemi = nullptr;
+bool g_semiOk = false;
+std::wstring g_status;
+int g_overlayFiles = 0;
+bool g_overlayActive = false;
+bool g_maximized = false;
+RECT g_savedRect{};
+
+// -------------------------------------------------------------------------------------------------
+// Utilitarios
+// -------------------------------------------------------------------------------------------------
+std::wstring trimWs(const std::wstring& s) {
+  size_t a = 0, b = s.size();
+  while (a < b && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r' || s[a] == L'\n')) ++a;
+  while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r' || s[b - 1] == L'\n')) --b;
+  return s.substr(a, b - a);
+}
+
+std::wstring lowerWs(std::wstring s) {
+  for (auto& c : s) c = (wchar_t)towlower(c);
+  return s;
+}
+
+std::wstring fromUtf8(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+  if (n <= 0) return std::wstring();
+  std::wstring w((size_t)n, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+  return w;
+}
+
+std::string toUtf8(const std::wstring& s) {
+  if (s.empty()) return std::string();
+  int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return std::string();
+  std::string o((size_t)n, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), o.data(), n, nullptr, nullptr);
+  return o;
+}
+
+std::wstring fmtInt(long long v) {
+  wchar_t buf[32];
+  swprintf(buf, 32, L"%lld", v);
+  return buf;
+}
+
+std::wstring fmtDouble(double v, int decimals) {
+  wchar_t buf[64];
+  if (decimals <= 0) swprintf(buf, 64, L"%.0f", v);
+  else if (decimals == 1) swprintf(buf, 64, L"%.1f", v);
+  else swprintf(buf, 64, L"%.2f", v);
+  return buf;
+}
+
+bool readFileBytes(const std::wstring& path, std::string& out) {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER sz{};
+  if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > (LONGLONG)256 * 1024 * 1024) {
+    CloseHandle(h);
+    return false;
+  }
+  out.resize((size_t)sz.QuadPart);
+  size_t total = 0;
+  bool ok = true;
+  while (total < out.size()) {
+    DWORD chunk = (DWORD)std::min<size_t>(out.size() - total, 1u << 20);
+    DWORD rd = 0;
+    if (!ReadFile(h, out.data() + total, chunk, &rd, nullptr) || rd == 0) {
+      ok = false;
+      break;
+    }
+    total += rd;
+  }
+  CloseHandle(h);
+  return ok;
+}
+
+bool writeFileBytes(const std::wstring& path, const std::string& data) {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  size_t total = 0;
+  bool ok = true;
+  while (total < data.size()) {
+    DWORD chunk = (DWORD)std::min<size_t>(data.size() - total, 1u << 20);
+    DWORD wr = 0;
+    if (!WriteFile(h, data.data() + total, chunk, &wr, nullptr) || wr == 0) {
+      ok = false;
+      break;
+    }
+    total += wr;
+  }
+  CloseHandle(h);
+  return ok;
+}
+
+bool fileExists(const std::wstring& path) {
+  DWORD a = GetFileAttributesW(path.c_str());
+  return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::vector<uint8_t> loadResourceBytes(int id) {
+  std::vector<uint8_t> out;
+  HRSRC r = FindResourceW(g_inst, MAKEINTRESOURCEW(id), RT_RCDATA);
+  if (!r) return out;
+  DWORD sz = SizeofResource(g_inst, r);
+  HGLOBAL h = LoadResource(g_inst, r);
+  const void* p = h ? LockResource(h) : nullptr;
+  if (!p || sz == 0) return out;
+  out.assign((const uint8_t*)p, (const uint8_t*)p + sz);
+  return out;
+}
+
+bool openWithShell(const std::wstring& path, const std::wstring& params) {
+  HINSTANCE r = ShellExecuteW(nullptr, L"open", path.c_str(), params.empty() ? nullptr : params.c_str(),
+                              nullptr, SW_SHOWNORMAL);
+  return (INT_PTR)r > 32;
+}
+
+std::wstring exePathOfSelf() {
+  std::wstring buf(1024, L'\0');
+  for (;;) {
+    DWORD n = GetModuleFileNameW(nullptr, buf.data(), (DWORD)buf.size());
+    if (n == 0) return std::wstring();
+    if (n < buf.size() - 1) {
+      buf.resize(n);
+      return buf;
+    }
+    buf.resize(buf.size() * 2);
+  }
+}
+
+static std::wstring parentDirOf(const std::wstring& path) {
+  size_t p = path.find_last_of(L"\\/");
+  return p == std::wstring::npos ? std::wstring() : path.substr(0, p);
+}
+
+// -------------------------------------------------------------------------------------------------
+// TOML simples com preservacao de linhas
+// -------------------------------------------------------------------------------------------------
+static std::wstring stripTomlComment(const std::wstring& v) {
+  bool inD = false, inS = false;
+  for (size_t i = 0; i < v.size(); ++i) {
+    wchar_t c = v[i];
+    if (c == L'"' && !inS) {
+      inD = !inD;
+    } else if (c == L'\'' && !inD) {
+      inS = !inS;
+    } else if (c == L'\\' && inD && i + 1 < v.size()) {
+      ++i;
+    } else if (c == L'#' && !inD && !inS) {
+      return v.substr(0, i);
+    }
+  }
+  return v;
+}
+
+static std::wstring unquoteToml(const std::wstring& raw) {
+  if (raw.size() >= 2 && ((raw.front() == L'"' && raw.back() == L'"') ||
+                          (raw.front() == L'\'' && raw.back() == L'\''))) {
+    wchar_t q = raw.front();
+    std::wstring s = raw.substr(1, raw.size() - 2);
+    if (q == L'\'') return s;
+    std::wstring o;
+    for (size_t i = 0; i < s.size(); ++i) {
+      if (s[i] == L'\\' && i + 1 < s.size()) {
+        wchar_t n = s[++i];
+        if (n == L'n') o += L'\n';
+        else if (n == L't') o += L'\t';
+        else if (n == L'r') o += L'\r';
+        else o += n;
+      } else {
+        o += s[i];
+      }
+    }
+    return o;
+  }
+  return raw;
+}
+
+static std::wstring quoteToml(const std::wstring& s) {
+  std::wstring o = L"\"";
+  for (wchar_t c : s) {
+    if (c == L'\\') o += L"\\\\";
+    else if (c == L'"') o += L"\\\"";
+    else if (c == L'\n') o += L"\\n";
+    else if (c == L'\r') o += L"\\r";
+    else o += c;
+  }
+  o += L"\"";
+  return o;
+}
+
+bool TomlFile::load(const std::wstring& p) {
+  path = p;
+  lines.clear();
+  std::string bytes;
+  if (!readFileBytes(p, bytes)) return false;
+  if (bytes.size() >= 3 && (unsigned char)bytes[0] == 0xEF && (unsigned char)bytes[1] == 0xBB &&
+      (unsigned char)bytes[2] == 0xBF) {
+    bytes.erase(0, 3);
+  }
+  std::wstring w = fromUtf8(bytes);
+  size_t start = 0;
+  while (start <= w.size()) {
+    size_t pos = w.find(L'\n', start);
+    std::wstring ln = (pos == std::wstring::npos) ? w.substr(start) : w.substr(start, pos - start);
+    if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
+    lines.push_back(ln);
+    if (pos == std::wstring::npos) break;
+    start = pos + 1;
+  }
+  if (!lines.empty() && lines.back().empty()) lines.pop_back();
+  return true;
+}
+
+bool TomlFile::save() {
+  std::wstring parent = parentDirOf(path);
+  if (!parent.empty()) SHCreateDirectoryExW(nullptr, parent.c_str(), nullptr);
+  std::wstring w;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    w += lines[i];
+    w += L"\r\n";
+  }
+  std::string bytes = toUtf8(w);
+  std::wstring tmp = path + L".tmp";
+  if (writeFileBytes(tmp, bytes)) {
+    if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+      return true;
+    DeleteFileW(tmp.c_str());
+  }
+  return writeFileBytes(path, bytes);
+}
+
+int TomlFile::findValueLine(const std::wstring& section, const std::wstring& key,
+                            size_t* valPos) const {
+  std::wstring cur;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    std::wstring t = trimWs(lines[i]);
+    if (t.empty() || t[0] == L'#') continue;
+    if (t[0] == L'[') {
+      size_t close = t.find(L']');
+      if (close != std::wstring::npos) cur = trimWs(t.substr(1, close - 1));
+      continue;
+    }
+    if (cur != section) continue;
+    size_t eq = t.find(L'=');
+    if (eq == std::wstring::npos) continue;
+    if (trimWs(t.substr(0, eq)) != key) continue;
+    if (valPos) {
+      size_t rawEq = lines[i].find(L'=');
+      *valPos = rawEq == std::wstring::npos ? 0 : rawEq + 1;
+    }
+    return (int)i;
+  }
+  return -1;
+}
+
+bool TomlFile::getRaw(const std::wstring& section, const std::wstring& key, std::wstring& out) const {
+  size_t vp = 0;
+  int idx = findValueLine(section, key, &vp);
+  if (idx < 0) return false;
+  std::wstring val = lines[(size_t)idx].substr(vp);
+  out = trimWs(stripTomlComment(val));
+  return true;
+}
+
+void TomlFile::setValue(const std::wstring& section, const std::wstring& key,
+                        const std::wstring& formatted) {
+  size_t vp = 0;
+  int idx = findValueLine(section, key, &vp);
+  if (idx >= 0) {
+    lines[(size_t)idx] = lines[(size_t)idx].substr(0, vp) + L" " + formatted;
+    return;
+  }
+  // Encontra a secao e insere depois da ultima linha nao vazia dela.
+  std::wstring hdr = L"[" + section + L"]";
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (trimWs(lines[i]) == hdr) {
+      size_t insertAt = i + 1;
+      for (size_t j = i + 1; j < lines.size(); ++j) {
+        std::wstring t = trimWs(lines[j]);
+        if (!t.empty() && t[0] == L'[') break;
+        if (!t.empty()) insertAt = j + 1;
+      }
+      lines.insert(lines.begin() + (ptrdiff_t)insertAt, key + L" = " + formatted);
+      return;
+    }
+  }
+  if (!lines.empty() && !trimWs(lines.back()).empty()) lines.push_back(L"");
+  lines.push_back(hdr);
+  lines.push_back(key + L" = " + formatted);
+}
+
+bool TomlFile::getBool(const std::wstring& section, const std::wstring& key, bool def) const {
+  std::wstring raw;
+  if (!getRaw(section, key, raw)) return def;
+  std::wstring v = lowerWs(raw);
+  if (v == L"true") return true;
+  if (v == L"false") return false;
+  return def;
+}
+
+double TomlFile::getDouble(const std::wstring& section, const std::wstring& key, double def) const {
+  std::wstring raw;
+  if (!getRaw(section, key, raw)) return def;
+  wchar_t* end = nullptr;
+  double v = wcstod(raw.c_str(), &end);
+  if (end == raw.c_str()) return def;
+  return v;
+}
+
+int TomlFile::getInt(const std::wstring& section, const std::wstring& key, int def) const {
+  std::wstring raw;
+  if (!getRaw(section, key, raw)) return def;
+  wchar_t* end = nullptr;
+  long v = wcstol(raw.c_str(), &end, 10);
+  if (end == raw.c_str()) return def;
+  return (int)v;
+}
+
+std::wstring TomlFile::getString(const std::wstring& section, const std::wstring& key,
+                                 const std::wstring& def) const {
+  std::wstring raw;
+  if (!getRaw(section, key, raw)) return def;
+  return unquoteToml(raw);
+}
+
+// -------------------------------------------------------------------------------------------------
+// Configuracoes
+// -------------------------------------------------------------------------------------------------
+static const std::vector<std::wstring> kResOpts = {L"",          L"1280x720",   L"1366x768", L"1600x900",
+                                                   L"1920x1080", L"2560x1440",  L"3840x2160"};
+static const std::vector<std::wstring> kAspectOpts = {L"16:9", L"16:10", L"21:9", L"32:9",
+                                                      L"4:3",  L"5:4",   L"3:2",  L"stretch"};
+static const std::vector<std::wstring> kDriverOpts = {L"any", L"d3d12", L"vulkan", L"null"};
+static const std::vector<int> kFpsOpts = {0, 30, 60, 75, 90, 120, 144, 165, 240, 360};
+static const std::vector<int> kScaleOpts = {1, 2, 3, 4};
+static const std::vector<int> kAnisoOpts = {-1, 0, 1, 2, 3, 4, 5};
+
+void loadSettings() {
+  g_set = Settings();
+  TomlFile tf;
+  if (!tf.load(g_tomlPath)) {
+    refreshOverlayInfo();
+    return;
+  }
+  g_set.fullscreen = tf.getBool(L"ui", L"fullscreen", g_set.fullscreen);
+  g_set.resolution = tf.getString(L"ui", L"resolution", g_set.resolution);
+  g_set.aspect = tf.getString(L"ui", L"aspect_ratio", g_set.aspect);
+  g_set.driver = tf.getString(L"gpu", L"driver", g_set.driver);
+  g_set.vsync = tf.getBool(L"gpu", L"vsync", g_set.vsync);
+  g_set.frame_limit = tf.getDouble(L"gpu", L"frame_limit", g_set.frame_limit);
+  g_set.vblank_rate = tf.getDouble(L"gpu", L"vblank_rate", g_set.vblank_rate);
+  g_set.res_scale_x = tf.getInt(L"gpu", L"resolution_scale_x", g_set.res_scale_x);
+  g_set.res_scale_y = tf.getInt(L"gpu", L"resolution_scale_y", g_set.res_scale_y);
+  g_set.anisotropic = tf.getInt(L"gpu", L"anisotropic_override", g_set.anisotropic);
+  g_set.msaa2x = tf.getBool(L"gpu.xenos", L"native_2x_msaa", g_set.msaa2x);
+  g_set.async_shaders =
+      tf.getBool(L"gpu.xenos", L"async_shader_compilation", g_set.async_shaders);
+  g_set.half_pixel = tf.getBool(L"gpu.xenos", L"half_pixel_offset", g_set.half_pixel);
+  g_set.allow_tearing = tf.getBool(L"gpu.d3d12", L"allow_tearing", g_set.allow_tearing);
+  g_set.mnk_mode = tf.getBool(L"hid", L"mnk_mode", g_set.mnk_mode);
+  g_set.mnk_mouse = tf.getBool(L"hid", L"mnk_mouse", g_set.mnk_mouse);
+  g_set.mnk_passthrough = tf.getBool(L"hid", L"mnk_passthrough", g_set.mnk_passthrough);
+  g_set.vibration = tf.getBool(L"hid", L"vibration", g_set.vibration);
+  g_set.sensitivity = tf.getDouble(L"hid", L"mnk_sensitivity", g_set.sensitivity);
+  g_set.deadzone_l = tf.getDouble(L"hid", L"left_stick_deadzone", g_set.deadzone_l);
+  g_set.deadzone_r = tf.getDouble(L"hid", L"right_stick_deadzone", g_set.deadzone_r);
+  g_set.user_language = tf.getInt(L"runtime.kernel", L"user_language", g_set.user_language);
+  g_set.overlay = tf.getString(L"title", L"game_vfs_overlay", g_set.overlay);
+  if (g_set.sensitivity < 0.01) g_set.sensitivity = 0.05;
+  if (g_set.sensitivity > 5.0) g_set.sensitivity = 5.0;
+  g_set.deadzone_l = std::clamp(g_set.deadzone_l, 0.0, 0.50);
+  g_set.deadzone_r = std::clamp(g_set.deadzone_r, 0.0, 0.50);
+  refreshOverlayInfo();
+}
+
+bool saveSettings() {
+  TomlFile tf;
+  tf.load(g_tomlPath);
+  auto b = [](bool v) { return v ? std::wstring(L"true") : std::wstring(L"false"); };
+  tf.setValue(L"ui", L"fullscreen", b(g_set.fullscreen));
+  tf.setValue(L"ui", L"resolution", quoteToml(g_set.resolution));
+  tf.setValue(L"ui", L"aspect_ratio", quoteToml(g_set.aspect));
+  tf.setValue(L"gpu", L"driver", quoteToml(g_set.driver));
+  tf.setValue(L"gpu", L"vsync", b(g_set.vsync));
+  tf.setValue(L"gpu", L"frame_limit", fmtDouble(g_set.frame_limit, 1));
+  tf.setValue(L"gpu", L"vblank_rate", fmtDouble(g_set.vblank_rate, 1));
+  tf.setValue(L"gpu", L"resolution_scale_x", fmtInt(g_set.res_scale_x));
+  tf.setValue(L"gpu", L"resolution_scale_y", fmtInt(g_set.res_scale_y));
+  tf.setValue(L"gpu", L"anisotropic_override", fmtInt(g_set.anisotropic));
+  tf.setValue(L"gpu.xenos", L"native_2x_msaa", b(g_set.msaa2x));
+  tf.setValue(L"gpu.xenos", L"async_shader_compilation", b(g_set.async_shaders));
+  tf.setValue(L"gpu.xenos", L"half_pixel_offset", b(g_set.half_pixel));
+  tf.setValue(L"gpu.d3d12", L"allow_tearing", b(g_set.allow_tearing));
+  tf.setValue(L"hid", L"mnk_mode", b(g_set.mnk_mode));
+  tf.setValue(L"hid", L"mnk_mouse", b(g_set.mnk_mouse));
+  tf.setValue(L"hid", L"mnk_passthrough", b(g_set.mnk_passthrough));
+  tf.setValue(L"hid", L"mnk_sensitivity", fmtDouble(g_set.sensitivity, 2));
+  tf.setValue(L"hid", L"vibration", b(g_set.vibration));
+  tf.setValue(L"hid", L"left_stick_deadzone", fmtDouble(g_set.deadzone_l, 2));
+  tf.setValue(L"hid", L"right_stick_deadzone", fmtDouble(g_set.deadzone_r, 2));
+  tf.setValue(L"runtime.kernel", L"user_language", fmtInt(g_set.user_language));
+  tf.setValue(L"title", L"game_vfs_overlay", quoteToml(g_set.overlay));
+  bool ok = tf.save();
+  g_status = ok ? L"Configurações salvas em DeadToRightsRecomp.toml"
+                : L"Falha ao salvar DeadToRightsRecomp.toml";
+  return ok;
+}
+
+void applyLowProfile() {
+  g_set.fullscreen = true;
+  g_set.resolution = L"";
+  g_set.vsync = true;
+  g_set.frame_limit = 60.0;
+  g_set.vblank_rate = 0.0;
+  g_set.res_scale_x = 1;
+  g_set.res_scale_y = 1;
+  g_set.anisotropic = 0;
+  g_set.msaa2x = false;
+  g_set.async_shaders = false;
+  g_set.half_pixel = false;
+  g_set.allow_tearing = false;
+  saveSettings();
+  g_status = L"Perfil de baixo consumo aplicado e salvo.";
+}
+
+void resetInputDefaults() {
+  g_set.mnk_mode = false;
+  g_set.mnk_mouse = false;
+  g_set.mnk_passthrough = false;
+  g_set.vibration = true;
+  g_set.sensitivity = 1.0;
+  g_set.deadzone_l = 0.0;
+  g_set.deadzone_r = 0.0;
+  saveSettings();
+  g_status = L"Controles restaurados para os padrões.";
+}
+
+bool settingIsToggle(SId id) {
+  switch (id) {
+    case S_Fullscreen:
+    case S_VSync:
+    case S_Msaa:
+    case S_Async:
+    case S_HalfPixel:
+    case S_Tearing:
+    case S_MnkMode:
+    case S_MnkMouse:
+    case S_MnkPassthrough:
+    case S_Vibration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool settingBool(SId id) {
+  switch (id) {
+    case S_Fullscreen: return g_set.fullscreen;
+    case S_VSync: return g_set.vsync;
+    case S_Msaa: return g_set.msaa2x;
+    case S_Async: return g_set.async_shaders;
+    case S_HalfPixel: return g_set.half_pixel;
+    case S_Tearing: return g_set.allow_tearing;
+    case S_MnkMode: return g_set.mnk_mode;
+    case S_MnkMouse: return g_set.mnk_mouse;
+    case S_MnkPassthrough: return g_set.mnk_passthrough;
+    case S_Vibration: return g_set.vibration;
+    default: return false;
+  }
+}
+
+void toggleSetting(SId id) {
+  switch (id) {
+    case S_Fullscreen: g_set.fullscreen = !g_set.fullscreen; break;
+    case S_VSync: g_set.vsync = !g_set.vsync; break;
+    case S_Msaa: g_set.msaa2x = !g_set.msaa2x; break;
+    case S_Async: g_set.async_shaders = !g_set.async_shaders; break;
+    case S_HalfPixel: g_set.half_pixel = !g_set.half_pixel; break;
+    case S_Tearing: g_set.allow_tearing = !g_set.allow_tearing; break;
+    case S_MnkMode: g_set.mnk_mode = !g_set.mnk_mode; break;
+    case S_MnkMouse: g_set.mnk_mouse = !g_set.mnk_mouse; break;
+    case S_MnkPassthrough: g_set.mnk_passthrough = !g_set.mnk_passthrough; break;
+    case S_Vibration: g_set.vibration = !g_set.vibration; break;
+    default: return;
+  }
+  saveSettings();
+}
+
+static void cycleStringOpt(std::wstring& v, const std::vector<std::wstring>& opts, int dir) {
+  int n = (int)opts.size();
+  int idx = -1;
+  for (int i = 0; i < n; ++i) {
+    if (lowerWs(opts[(size_t)i]) == lowerWs(v)) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx < 0) idx = 0;
+  else idx = (idx + (dir >= 0 ? 1 : n - 1)) % n;
+  v = opts[(size_t)idx];
+}
+
+static void cycleIntOpt(int& v, const std::vector<int>& opts, int dir) {
+  int n = (int)opts.size();
+  int idx = -1;
+  for (int i = 0; i < n; ++i) {
+    if (opts[(size_t)i] == v) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx < 0) {
+    idx = 0;
+    for (int i = 0; i < n; ++i) {
+      if (opts[(size_t)i] >= v) {
+        idx = i;
+        break;
+      }
+      idx = i;
+    }
+  } else {
+    idx = std::clamp(idx + (dir >= 0 ? 1 : -1), 0, n - 1);
+  }
+  v = opts[(size_t)idx];
+}
+
+void cycleSetting(SId id, int dir) {
+  switch (id) {
+    case S_Resolution: cycleStringOpt(g_set.resolution, kResOpts, dir); break;
+    case S_Aspect: cycleStringOpt(g_set.aspect, kAspectOpts, dir); break;
+    case S_Driver: cycleStringOpt(g_set.driver, kDriverOpts, dir); break;
+    case S_Fps: {
+      int v = (int)llround(g_set.frame_limit);
+      cycleIntOpt(v, kFpsOpts, dir);
+      g_set.frame_limit = (double)v;
+      break;
+    }
+    case S_Scale: {
+      int v = g_set.res_scale_x;
+      cycleIntOpt(v, kScaleOpts, dir);
+      g_set.res_scale_x = v;
+      g_set.res_scale_y = v;
+      break;
+    }
+    case S_Aniso: cycleIntOpt(g_set.anisotropic, kAnisoOpts, dir); break;
+    default: return;
+  }
+  saveSettings();
+}
+
+void stepSetting(SId id, int dir) {
+  double d = dir >= 0 ? 1.0 : -1.0;
+  switch (id) {
+    case S_Fps: {
+      int v = (int)llround(g_set.frame_limit);
+      cycleIntOpt(v, kFpsOpts, dir);
+      g_set.frame_limit = (double)v;
+      break;
+    }
+    case S_Scale: {
+      int v = std::clamp(g_set.res_scale_x + dir, 1, 4);
+      g_set.res_scale_x = v;
+      g_set.res_scale_y = v;
+      break;
+    }
+    case S_Aniso: {
+      int v = std::clamp(g_set.anisotropic + dir, -1, 5);
+      g_set.anisotropic = v;
+      break;
+    }
+    case S_Sensitivity:
+      g_set.sensitivity = std::clamp(std::round((g_set.sensitivity + 0.05 * d) * 100.0) / 100.0, 0.05, 5.0);
+      break;
+    case S_DeadL:
+      g_set.deadzone_l = std::clamp(std::round((g_set.deadzone_l + 0.05 * d) * 100.0) / 100.0, 0.0, 0.50);
+      break;
+    case S_DeadR:
+      g_set.deadzone_r = std::clamp(std::round((g_set.deadzone_r + 0.05 * d) * 100.0) / 100.0, 0.0, 0.50);
+      break;
+    default: return;
+  }
+  saveSettings();
+}
+
+std::wstring settingValueText(SId id) {
+  switch (id) {
+    case S_Resolution:
+      return g_set.resolution.empty() ? L"Nativa (automática)" : g_set.resolution;
+    case S_Aspect:
+      return g_set.aspect == L"stretch" ? L"Esticar (stretch)" : g_set.aspect;
+    case S_Driver:
+      if (g_set.driver == L"any") return L"Automático";
+      if (g_set.driver == L"d3d12") return L"Direct3D 12";
+      if (g_set.driver == L"vulkan") return L"Vulkan";
+      if (g_set.driver == L"null") return L"Nulo (sem janela)";
+      return g_set.driver;
+    case S_Fps:
+      return g_set.frame_limit <= 0.5 ? L"Ilimitado"
+                                      : fmtInt((long long)llround(g_set.frame_limit)) + L" fps";
+    case S_Scale:
+      return fmtInt(g_set.res_scale_x) + L"x";
+    case S_Aniso:
+      switch (g_set.anisotropic) {
+        case -1: return L"Automático";
+        case 0: return L"Desligado";
+        case 1: return L"1x";
+        case 2: return L"2x";
+        case 3: return L"4x";
+        case 4: return L"8x";
+        case 5: return L"16x";
+        default: return fmtInt(g_set.anisotropic);
+      }
+    case S_Sensitivity: return fmtDouble(g_set.sensitivity, 2);
+    case S_DeadL: return fmtDouble(g_set.deadzone_l, 2);
+    case S_DeadR: return fmtDouble(g_set.deadzone_r, 2);
+    default: return L"";
+  }
+}
+
+void setUserLanguage(int lang) {
+  g_set.user_language = lang;
+  saveSettings();
+  if (lang == 0) g_status = L"Idioma do kernel: automático (idioma do Windows).";
+  else if (lang == 9) g_status = L"Idioma do kernel: Português (Brasil).";
+  else g_status = L"Idioma do kernel: English.";
+}
+
+// -------------------------------------------------------------------------------------------------
+// INI do launcher (trofeus e preferencias)
+// -------------------------------------------------------------------------------------------------
+void loadIni() {
+  g_soundOn = true;
+  g_unlocked.clear();
+  g_selectedTrophy = 0;
+  std::string bytes;
+  if (!readFileBytes(g_iniPath, bytes)) return;
+  std::wstring w = fromUtf8(bytes);
+  std::wstring cur;
+  size_t start = 0;
+  while (start <= w.size()) {
+    size_t pos = w.find(L'\n', start);
+    std::wstring ln = (pos == std::wstring::npos) ? w.substr(start) : w.substr(start, pos - start);
+    if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
+    std::wstring t = trimWs(ln);
+    if (!t.empty() && t[0] != L';' && t[0] != L'#') {
+      if (t.front() == L'[') {
+        size_t close = t.find(L']');
+        if (close != std::wstring::npos) cur = lowerWs(trimWs(t.substr(1, close - 1)));
+      } else {
+        size_t eq = t.find(L'=');
+        if (eq != std::wstring::npos) {
+          std::wstring k = lowerWs(trimWs(t.substr(0, eq)));
+          std::wstring v = trimWs(t.substr(eq + 1));
+          if (cur == L"prefs") {
+            if (k == L"som") g_soundOn = !(v == L"0" || lowerWs(v) == L"false");
+            else if (k == L"selecionado") {
+              g_selectedTrophy = std::clamp(_wtoi(v.c_str()), 0, 49);
+            }
+          } else if (cur == L"trofeus") {
+            if (v == L"1" || lowerWs(v) == L"true") {
+              int id = _wtoi(k.c_str());
+              if (id > 0) g_unlocked.insert(id);
+            }
+          }
+        }
+      }
+    }
+    if (pos == std::wstring::npos) break;
+    start = pos + 1;
+  }
+  // descarta ids que nao existem na lista real de trofeus
+  std::set<int> valid;
+  for (const auto& t : g_trophies) {
+    if (g_unlocked.count(t.id)) valid.insert(t.id);
+  }
+  g_unlocked.swap(valid);
+  if (g_trophies.empty()) g_selectedTrophy = 0;
+  else g_selectedTrophy = std::clamp(g_selectedTrophy, 0, (int)g_trophies.size() - 1);
+}
+
+bool saveIni() {
+  std::wstring s = L"[prefs]\r\nsom=";
+  s += g_soundOn ? L"1" : L"0";
+  s += L"\r\nselecionado=";
+  s += fmtInt(g_selectedTrophy);
+  s += L"\r\n\r\n[trofeus]\r\n";
+  for (int id : g_unlocked) {
+    s += fmtInt(id);
+    s += L"=1\r\n";
+  }
+  return writeFileBytes(g_iniPath, toUtf8(s));
+}
+
+// -------------------------------------------------------------------------------------------------
+// Trofeus (TSV embutido: id|pontos|icone|nome|descricao)
+// -------------------------------------------------------------------------------------------------
+void parseTrophies() {
+  g_trophies.clear();
+  std::vector<uint8_t> bytes = loadResourceBytes(kResTrophiesTsv);
+  if (bytes.empty()) return;
+  std::wstring w = fromUtf8(std::string(bytes.begin(), bytes.end()));
+  size_t start = 0;
+  while (start < w.size()) {
+    size_t pos = w.find(L'\n', start);
+    std::wstring ln = (pos == std::wstring::npos) ? w.substr(start) : w.substr(start, pos - start);
+    if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
+    ln = trimWs(ln);
+    if (!ln.empty()) {
+      std::vector<std::wstring> f;
+      size_t p = 0;
+      while (p <= ln.size()) {
+        size_t bar = ln.find(L'|', p);
+        if (bar == std::wstring::npos) {
+          f.push_back(ln.substr(p));
+          break;
+        }
+        f.push_back(ln.substr(p, bar - p));
+        p = bar + 1;
+      }
+      if (f.size() >= 5) {
+        Trophy t;
+        t.id = _wtoi(f[0].c_str());
+        t.pts = _wtoi(f[1].c_str());
+        t.icon = _wtoi(f[2].c_str());
+        t.name = f[3];
+        t.desc = f[4];
+        if (t.id > 0) g_trophies.push_back(t);
+      }
+    }
+    if (pos == std::wstring::npos) break;
+    start = pos + 1;
+  }
+}
+
+int unlockedCount() {
+  int n = 0;
+  for (const auto& t : g_trophies) {
+    if (g_unlocked.count(t.id)) ++n;
+  }
+  return n;
+}
+
+int unlockedPoints() {
+  int n = 0;
+  for (const auto& t : g_trophies) {
+    if (g_unlocked.count(t.id)) n += t.pts;
+  }
+  return n;
+}
+
+int totalPoints() {
+  int n = 0;
+  for (const auto& t : g_trophies) n += t.pts;
+  return n;
+}
+
+// -------------------------------------------------------------------------------------------------
+// Som de trofeu desbloqueado (WAV PCM 16 bits mono 44,1 kHz sintetizado em memoria)
+// -------------------------------------------------------------------------------------------------
+static void pushLE16(std::vector<uint8_t>& v, uint16_t x) {
+  v.push_back((uint8_t)(x & 0xFF));
+  v.push_back((uint8_t)((x >> 8) & 0xFF));
+}
+static void pushLE32(std::vector<uint8_t>& v, uint32_t x) {
+  v.push_back((uint8_t)(x & 0xFF));
+  v.push_back((uint8_t)((x >> 8) & 0xFF));
+  v.push_back((uint8_t)((x >> 16) & 0xFF));
+  v.push_back((uint8_t)((x >> 24) & 0xFF));
+}
+
+void buildUnlockWav() {
+  const double PI = 3.14159265358979323846;
+  const int sr = 44100;
+  const double dur = 0.70;
+  const int n = (int)(sr * dur);
+  std::vector<double> mix((size_t)n, 0.0);
+
+  auto tone = [&](double f, double start, double len, double amp, double decay) {
+    int s0 = (int)(start * sr);
+    int cnt = (int)(len * sr);
+    for (int i = 0; i < cnt && s0 + i < n; ++i) {
+      double t = (double)i / sr;
+      double env = std::min(1.0, t / 0.004) * std::exp(-decay * t);
+      double s = std::sin(2 * PI * f * t) +
+                 0.32 * std::sin(2 * PI * 2.0 * f * t) * std::exp(-decay * 2.0 * t) +
+                 0.12 * std::sin(2 * PI * 3.0 * f * t) * std::exp(-decay * 3.2 * t);
+      mix[(size_t)(s0 + i)] += amp * env * s;
+    }
+  };
+  tone(1046.502, 0.0, 0.55, 0.35, 6.0);    // C6
+  tone(1567.982, 0.105, 0.58, 0.36, 5.0);  // G6
+
+  // Fade final para evitar clique
+  int fade = (int)(0.04 * sr);
+  for (int i = 0; i < fade && i < n; ++i) {
+    mix[(size_t)(n - 1 - i)] *= (double)i / (double)fade;
+  }
+
+  std::vector<int16_t> pcm((size_t)n);
+  for (int i = 0; i < n; ++i) {
+    double v = std::clamp(mix[(size_t)i] * 0.92, -1.0, 1.0);
+    if (i < 64) v *= (double)i / 64.0;
+    pcm[(size_t)i] = (int16_t)llround(v * 32767.0);
+  }
+
+  std::vector<uint8_t> wav;
+  uint32_t dataBytes = (uint32_t)(n * 2);
+  wav.reserve(44 + dataBytes);
+  const char* riff = "RIFF";
+  wav.insert(wav.end(), riff, riff + 4);
+  pushLE32(wav, 36 + dataBytes);
+  const char* wave = "WAVEfmt ";
+  wav.insert(wav.end(), wave, wave + 8);
+  pushLE32(wav, 16);
+  pushLE16(wav, 1);
+  pushLE16(wav, 1);
+  pushLE32(wav, (uint32_t)sr);
+  pushLE32(wav, (uint32_t)(sr * 2));
+  pushLE16(wav, 2);
+  pushLE16(wav, 16);
+  const char* data = "data";
+  wav.insert(wav.end(), data, data + 4);
+  pushLE32(wav, dataBytes);
+  for (int i = 0; i < n; ++i) pushLE16(wav, (uint16_t)pcm[(size_t)i]);
+  g_unlockWav.swap(wav);
+}
+
+void playUnlockSound() {
+  if (!g_soundOn || g_unlockWav.size() <= 44) return;
+  PlaySoundW(reinterpret_cast<LPCWSTR>(g_unlockWav.data()), nullptr,
+             SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+}
+
+// -------------------------------------------------------------------------------------------------
+// Overlay de traducao
+// -------------------------------------------------------------------------------------------------
+void refreshOverlayInfo() {
+  g_overlayFiles = 0;
+  std::wstring dir = g_overlayDir + L"\\Packages\\us";
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW((dir + L"\\*.xen").c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fileExists(dir + L"\\" + fd.cFileName))
+        ++g_overlayFiles;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  auto norm = [](std::wstring s) {
+    for (auto& c : s) {
+      if (c == L'/') c = L'\\';
+      c = (wchar_t)towlower(c);
+    }
+    while (!s.empty() && s.back() == L'\\') s.pop_back();
+    return s;
+  };
+  g_overlayActive = !g_set.overlay.empty() && norm(g_set.overlay) == norm(g_overlayDir);
+}
