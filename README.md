@@ -19,6 +19,11 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
 - Abas **Início, Gráficos, Controles, Troféus e Tradução**, além do modal Sobre.
 - **JOGAR** executa
   `out\build\win-amd64\Release\DeadToRightsRecomp.exe --game_data_root="<raiz>\game"`.
+  Se o launcher estiver numa pasta sem o jogo compilado (por exemplo, o `.exe` baixado
+  sozinho), o botão abre um seletor de pasta para localizar o projeto; a pasta escolhida
+  (ou a pasta `Release`) é normalizada até a raiz que contém
+  `out\build\win-amd64\Release\DeadToRightsRecomp.exe` e fica gravada em
+  `DeadToRightsLauncher.ini` (`[jogo] root_dir`), sendo reutilizada nos próximos inícios.
 - **Gráficos**: fullscreen, resolução, driver (D3D12/Vulkan), VSync, limite de FPS,
   escala de renderização, anisotrópico, MSAA 2x, shaders assíncronos, half-pixel, tearing,
   botão **Aplicar perfil de baixo consumo**, salvar/recarregar. Tudo é gravado no
@@ -31,7 +36,8 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
     no troféu também alterna; **Desbloquear todos** / **Zerar**.
   - **Som sintetizado** (PCM gerado em memória, `PlaySound` assíncrono) ao desbloquear,
     com chave liga/desliga.
-  - Progresso persistido em `DeadToRightsLauncher.ini`, ao lado do launcher.
+  - Progresso persistido em `DeadToRightsLauncher.ini`, ao lado do launcher (o mesmo INI
+    guarda a pasta do projeto escolhida no seletor, em `[jogo] root_dir`).
 - **Tradução**: escolha do idioma do kernel (`runtime.kernel.user_language`:
   English = 1, Português — Brasil = 9, Automático = 0), ativação do overlay
   (`title.game_vfs_overlay`) e status honesto da tradução.
@@ -179,7 +185,14 @@ Gera `DeadToRightsLauncher.exe` na raiz do projeto. Opções: `-Output <exe>`,
 
 O launcher detecta a raiz subindo a partir da própria pasta até encontrar
 `out\build\win-amd64\Release\DeadToRightsRecomp.exe` (ou `CMakeLists.txt`). Ele pode
-ficar na raiz do projeto ou em `launcher\build\`.
+ficar na raiz do projeto ou em `launcher\build\`. Se não encontrar o projeto ao redor
+(ex.: `DeadToRightsLauncher.exe` baixado do release numa pasta qualquer), a barra de
+status mostra `Jogo não encontrado. Clique em JOGAR para escolher a pasta do projeto.`
+e o botão **JOGAR** abre o seletor de pasta; escolha a raiz do projeto (a que contém
+`out\build\win-amd64\Release\DeadToRightsRecomp.exe`) ou a própria pasta `Release`.
+A escolha é salva em `DeadToRightsLauncher.ini` (`[jogo] root_dir`). Sem o jogo
+compilado (o release não inclui `DeadToRightsRecomp.exe` nem os arquivos de `game/`)
+não há como iniciar o jogo.
 
 ## Estado verificado
 
@@ -188,7 +201,11 @@ ficar na raiz do projeto ou em `launcher\build\`.
   do TOML, perfil de baixo consumo, troféus (desbloquear/bloquear/todos/zerar, som,
   persistência INI), idioma 1↔9, toggle de overlay (liga/desliga/religa gravando
   `game_vfs_overlay`), modal Sobre, minimizar/maximizar e **JOGAR** (processo do jogo
-  iniciado com `--game_data_root` e encerrado em seguida); auditoria AVX do executável
+  iniciado com `--game_data_root` e encerrado em seguida); launcher copiado sozinho para
+  uma pasta sem projeto: status orientando o seletor, **JOGAR** abrindo o seletor de
+  pasta, cancelamento sem efeito, escolha de `E:\DeadToRightsRecomp` iniciando o jogo,
+  `[jogo] root_dir` gravado no INI, pasta lembrada após reiniciar e preservada ao
+  alternar o som; auditoria AVX do executável
   (0 instruções VEX); ferramenta de tradução: execução online via Bing (3.268 strings,
   0 falhas, cache completo com 3.801 chaves), geração do overlay estrito (13 arquivos,
   1.728 ocorrências) e validação byte a byte de slots, `len`, cabeçalho, stream 2 e

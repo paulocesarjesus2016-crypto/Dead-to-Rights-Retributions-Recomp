@@ -148,6 +148,7 @@ extern std::wstring g_tomlPath;
 extern std::wstring g_iniPath;
 extern std::wstring g_overlayDir;
 extern std::wstring g_overlayToml;
+extern std::wstring g_iniRoot;
 extern int g_tab;
 extern bool g_modalAbout;
 extern Settings g_set;

@@ -20,13 +20,14 @@ int g_dragWinX = 0, g_dragWinY = 0;
 DWORD g_lastTitleClick = 0;
 POINT g_lastTitleClickPt{};
 bool g_trackingLeave = false;
+bool g_projectFound = false;
 
 std::wstring parentDirOf(const std::wstring& path) {
   size_t p = path.find_last_of(L"\\/");
   return p == std::wstring::npos ? std::wstring() : path.substr(0, p);
 }
 
-std::wstring findRoot(const std::wstring& exeDir) {
+std::wstring findRoot(const std::wstring& exeDir, bool& found) {
   std::vector<std::wstring> cands;
   cands.push_back(exeDir);
   std::wstring cur = exeDir;
@@ -37,11 +38,18 @@ std::wstring findRoot(const std::wstring& exeDir) {
     cur = up;
   }
   for (const auto& c : cands) {
-    if (fileExists(c + L"\\out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe")) return c;
+    if (fileExists(c + L"\\out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe")) {
+      found = true;
+      return c;
+    }
   }
   for (const auto& c : cands) {
-    if (fileExists(c + L"\\CMakeLists.txt")) return c;
+    if (fileExists(c + L"\\CMakeLists.txt")) {
+      found = true;
+      return c;
+    }
   }
+  found = false;
   return cands.size() > 1 ? cands[1] : exeDir;
 }
 
@@ -263,11 +271,81 @@ void toggleTrophy(int idx) {
   saveIni();
 }
 
+void applyRootPaths(const std::wstring& root) {
+  g_rootDir = root;
+  g_gameDir = g_rootDir + L"\\out\\build\\win-amd64\\Release";
+  g_gameExe = g_gameDir + L"\\DeadToRightsRecomp.exe";
+  g_tomlPath = g_gameDir + L"\\DeadToRightsRecomp.toml";
+  g_overlayDir = g_rootDir + L"\\traducao_ptbr";
+  g_overlayToml = g_tomlPath;
+}
+
+// Aceita a pasta do projeto, a pasta Release ou uma pasta vizinha: sobe procurando
+// out\build\win-amd64\Release\DeadToRightsRecomp.exe.
+std::wstring normalizeRoot(const std::wstring& picked) {
+  std::wstring cur = picked;
+  while (!cur.empty()) {
+    if (fileExists(cur + L"\\out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe")) return cur;
+    std::wstring up = parentDirOf(cur);
+    if (up.empty() || up == cur) break;
+    cur = up;
+  }
+  return L"";
+}
+
+std::wstring pickRootFolder() {
+  HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  BROWSEINFOW bi{};
+  bi.hwndOwner = g_hwnd;
+  bi.lpszTitle = L"Selecione a pasta do projeto DeadToRightsRecomp "
+                 L"(a que cont\u00e9m out\\build\\win-amd64\\Release)";
+  bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+  PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+  std::wstring out;
+  if (pidl) {
+    wchar_t buf[MAX_PATH] = {};
+    if (SHGetPathFromIDListW(pidl, buf)) out = buf;
+    CoTaskMemFree(pidl);
+  }
+  if (SUCCEEDED(hr)) CoUninitialize();
+  return out;
+}
+
+bool locateProjectInteractive() {
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    std::wstring picked = pickRootFolder();
+    if (picked.empty()) return false;  // cancelou
+    std::wstring root = normalizeRoot(picked);
+    if (!root.empty()) {
+      applyRootPaths(root);
+      g_iniRoot = root;
+      g_projectFound = true;
+      saveIni();
+      loadSettings();  // le o TOML e o overlay da pasta encontrada
+      return true;
+    }
+    MessageBoxW(g_hwnd,
+                L"A pasta escolhida n\u00e3o cont\u00e9m o jogo compilado.\n\n"
+                L"Escolha a pasta do projeto DeadToRightsRecomp, que tem "
+                L"out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe.",
+                L"Dead to Rights: Retribution \u2014 Recomp PC", MB_OK | MB_ICONWARNING);
+  }
+  return false;
+}
+
 void launchGame() {
   if (!fileExists(g_gameExe)) {
-    g_status = L"Jogo n\u00e3o encontrado em out\\build\\win-amd64\\Release.";
-    MessageBeep(MB_ICONWARNING);
-    return;
+    if (!g_projectFound) {
+      if (!locateProjectInteractive()) {
+        g_status = L"Jogo n\u00e3o encontrado. Clique em JOGAR para escolher a pasta do projeto.";
+        MessageBeep(MB_ICONWARNING);
+        return;
+      }
+    } else {
+      g_status = L"Jogo n\u00e3o encontrado em out\\build\\win-amd64\\Release.";
+      MessageBeep(MB_ICONWARNING);
+      return;
+    }
   }
   std::wstring cmd = L"\"" + g_gameExe + L"\" --game_data_root=\"" + g_rootDir + L"\\game\"";
   std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
@@ -579,13 +657,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   g_inst = inst;
   SetProcessDPIAware();
   g_exeDir = parentDirOf(exePathOfSelf());
-  g_rootDir = findRoot(g_exeDir);
-  g_gameDir = g_rootDir + L"\\out\\build\\win-amd64\\Release";
-  g_gameExe = g_gameDir + L"\\DeadToRightsRecomp.exe";
-  g_tomlPath = g_gameDir + L"\\DeadToRightsRecomp.toml";
-  g_overlayDir = g_rootDir + L"\\traducao_ptbr";
-  g_overlayToml = g_tomlPath;
   g_iniPath = g_exeDir + L"\\DeadToRightsLauncher.ini";
+  g_projectFound = false;
+  g_rootDir = findRoot(g_exeDir, g_projectFound);
+  applyRootPaths(g_rootDir);
   g_status = L"Pronto para jogar";
 
   gd::GdiplusStartupInput gsi;
@@ -593,10 +668,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   if (gd::GdiplusStartup(&token, &gsi, nullptr) != gd::Ok) return 1;
 
   parseTrophies();
-  loadSettings();
   loadIni();
+  if (!g_iniRoot.empty()) {
+    std::wstring saved = normalizeRoot(g_iniRoot);
+    if (!saved.empty()) {
+      applyRootPaths(saved);
+      g_projectFound = true;
+    }
+  }
+  loadSettings();
   buildUnlockWav();
   loadAssets();
+  if (!g_projectFound) {
+    g_status = L"Jogo n\u00e3o encontrado. Clique em JOGAR para escolher a pasta do projeto.";
+  }
 
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);

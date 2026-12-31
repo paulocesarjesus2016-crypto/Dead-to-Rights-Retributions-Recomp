@@ -14,6 +14,7 @@ std::wstring g_tomlPath;
 std::wstring g_iniPath;
 std::wstring g_overlayDir;
 std::wstring g_overlayToml;
+std::wstring g_iniRoot;
 int g_tab = 0;
 bool g_modalAbout = false;
 Settings g_set;
@@ -673,6 +674,7 @@ void loadIni() {
   g_soundOn = true;
   g_unlocked.clear();
   g_selectedTrophy = 0;
+  g_iniRoot.clear();
   std::string bytes;
   if (!readFileBytes(g_iniPath, bytes)) return;
   std::wstring w = fromUtf8(bytes);
@@ -702,6 +704,8 @@ void loadIni() {
               int id = _wtoi(k.c_str());
               if (id > 0) g_unlocked.insert(id);
             }
+          } else if (cur == L"jogo") {
+            if (k == L"root_dir") g_iniRoot = v;
           }
         }
       }
@@ -728,6 +732,11 @@ bool saveIni() {
   for (int id : g_unlocked) {
     s += fmtInt(id);
     s += L"=1\r\n";
+  }
+  if (!g_iniRoot.empty()) {
+    s += L"\r\n[jogo]\r\nroot_dir=";
+    s += g_iniRoot;
+    s += L"\r\n";
   }
   return writeFileBytes(g_iniPath, toUtf8(s));
 }
