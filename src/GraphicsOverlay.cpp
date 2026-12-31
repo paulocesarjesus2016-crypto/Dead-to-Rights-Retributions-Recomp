@@ -40,6 +40,8 @@ constexpr const char* kCuratedSettings[] = {
     "ui.aspect_ratio",
     "ui.monitor",
     "ui.cursor_timeout",
+    "ui.bind.graphics",
+    "ui.bind.fullscreen",
     "ui.video_mode_width",
     "ui.video_mode_height",
     "ui.video_mode_refresh_rate",
@@ -264,10 +266,19 @@ void GraphicsOverlay::DrawHeader() {
     ImGui::TextDisabled("Driver gráfico: %s   |   FPS: %.1f   |   Quadros: %llu", driver.c_str(),
                         stats.fps, static_cast<unsigned long long>(stats.frame_count));
   }
+  std::string open_key = "F10";
+  std::string full_key = "F11";
   if (SettingBase* binding = FindSetting({"ui.bind.graphics"})) {
-    ImGui::TextDisabled("Atalho desta janela: %s  (config: ui.bind.graphics)",
-                        binding->GetText().c_str());
+    open_key = binding->GetText();
   }
+  if (SettingBase* binding = FindSetting({"ui.bind.fullscreen"})) {
+    full_key = binding->GetText();
+  }
+  ImGui::TextDisabled(
+      "Atalhos: %s abre/fecha esta janela (ui.bind.graphics) | %s alterna tela cheia "
+      "(ui.bind.fullscreen).",
+      open_key.c_str(), full_key.c_str());
+  ImGui::TextDisabled("Durante o jogo o ponteiro do mouse fica oculto; reaparece aqui e em dialogos.");
   ImGui::Separator();
 }
 
@@ -458,8 +469,10 @@ void GraphicsOverlay::DrawDisplayTab() {
   }
 
   SliderIntRow(FindSetting({"ui.monitor"}), "Monitor (índice)", 0, 16, "0 = monitor principal.");
-  SliderDoubleRow(FindSetting({"ui.cursor_timeout"}), "Ocultar cursor após (s)", 0.0, 60.0,
-                  "%.0f s", "0 = o cursor nunca some.");
+  SliderDoubleRow(FindSetting({"ui.cursor_timeout"}), "Ocultar cursor após (s) [SDK]", 0.0, 60.0,
+                  "%.0f s",
+                  "Tempo de inatividade do SDK (0 = nunca). No jogo o ponteiro fica sempre oculto; "
+                  "reaparece com F10 ou em diálogos.");
 
   SettingBase* width = FindSetting({"ui.video_mode_width"});
   SettingBase* height = FindSetting({"ui.video_mode_height"});

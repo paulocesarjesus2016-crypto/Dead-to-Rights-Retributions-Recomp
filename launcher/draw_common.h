@@ -8,6 +8,7 @@ enum BtnStyle { BtnPrimary = 0, BtnSecondary = 1, BtnOutline = 2 };
 gd::Color col(int r, int g, int b, int a = 255);
 gd::Color colA(gd::Color c, int a);
 const gd::Font& uiFont(float px, bool semibold = false, bool bold = false);
+void clearFontCache();
 void text(gd::Graphics& g, const std::wstring& s, float x, float y, float w, float h, float px,
           gd::Color c, TextAlign align = AlLeft, bool semibold = false, bool wrap = false,
           bool ellipsis = false, bool bold = false);

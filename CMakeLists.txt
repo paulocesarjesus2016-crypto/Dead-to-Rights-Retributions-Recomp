@@ -18,6 +18,7 @@ rexglue_project(DeadToRightsRecomp OUTPUT_DIR generated/default)
 # Host sources. src/main.cpp stays on the executable.
 set(DEADTORIGHTSRECOMP_HOST_SOURCES
     src/DeadToRightsRecomp_hooks.cpp
+    src/GameWindowTweaks.cpp
     src/GraphicsOverlay.cpp)
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.

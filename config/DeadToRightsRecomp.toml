@@ -5,6 +5,8 @@
 # O TOML fica ao lado de DeadToRightsRecomp.exe e e lido ao iniciar o jogo.
 # No launcher, "Otimizar para este PC" detecta CPU/GPU/RAM/tela e escolhe um perfil
 # de ate 3840x2160 (4K), sem passar de 4K na renderizacao interna.
+# No jogo: F10 abre/fecha o overlay de graficos; F11 alterna tela cheia na hora.
+# O ponteiro do mouse fica oculto durante o jogo e reaparece com F10 e em dialogos.
 
 [ui]
 aspect_ratio = "16:9"

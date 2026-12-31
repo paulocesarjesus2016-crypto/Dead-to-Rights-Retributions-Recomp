@@ -14,8 +14,15 @@ static const gd::Color kAccent = gd::Color(255, 226, 76, 71);
 static const gd::Color kCardFill = gd::Color(255, 25, 29, 35);
 static const gd::Color kCardBorder = gd::Color(255, 45, 51, 59);
 
-const gd::Font& uiFont(float px, bool semibold, bool bold) {
+namespace {
+std::map<int, std::unique_ptr<gd::Font>>& fontCache() {
   static std::map<int, std::unique_ptr<gd::Font>> cache;
+  return cache;
+}
+}  // namespace
+
+const gd::Font& uiFont(float px, bool semibold, bool bold) {
+  auto& cache = fontCache();
   int key = (int)lround(px * 10.0f) * 10 + (semibold ? 1 : 0) + (bold ? 2 : 0);
   auto it = cache.find(key);
   if (it == cache.end()) {
@@ -26,6 +33,8 @@ const gd::Font& uiFont(float px, bool semibold, bool bold) {
   }
   return *it->second;
 }
+
+void clearFontCache() { fontCache().clear(); }
 
 // -------------------------------------------------------------------------------------------------
 // Formas e texto

@@ -10,6 +10,7 @@
 #include <rex/settings_registry.h>
 #include <rex/ui/ui_system.h>
 
+#include "GameWindowTweaks.h"
 #include "GraphicsOverlay.h"
 #include "generated/default/DeadToRightsRecomp_init.h"
 
@@ -35,9 +36,22 @@ class DeadToRightsRecompApp final : public rex::app::TitleApp {
     const rex::ui::OverlayConfig overlays[] = {
         {"graphics", rex::KeyChord{rex::VirtualKey::kF10, rex::KeyModifiers::kNone},
          &dtr::CreateGraphicsOverlay},
+        {"fullscreen", rex::KeyChord{rex::VirtualKey::kF11, rex::KeyModifiers::kNone},
+         &dtr::CreateFullscreenHotkeyDialog},
     };
     REX_TRY_VOID(ui->AddOverlays(std::span<const rex::ui::OverlayConfig>(overlays)));
+    dtr::InstallGameWindowCursorHook(*ui);
     return rex::Ok();
+  }
+
+  void OnStop() override {
+    TitleApp::OnStop();
+    dtr::UninstallGameWindowCursorHook();
+  }
+
+  void OnRelease() override {
+    dtr::UninstallGameWindowCursorHook();
+    TitleApp::OnRelease();
   }
 };
 

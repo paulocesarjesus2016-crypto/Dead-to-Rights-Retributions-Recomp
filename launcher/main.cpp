@@ -903,6 +903,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   g_hwnd = CreateWindowExW(exStyle, kClass, L"Dead to Rights: Retribution \u2014 Recomp PC",
                            style, g_winX, g_winY, cw, ch, nullptr, nullptr, inst, nullptr);
   if (!g_hwnd) {
+    clearFontCache();
     gd::GdiplusShutdown(token);
     return 1;
   }
@@ -927,6 +928,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     DeleteObject(g_dib);
     g_dib = nullptr;
   }
+  // Fontes do cache sao objetos GDI+ e precisam ser liberadas antes de GdiplusShutdown;
+  // caso contrario o destrutor estatico roda depois do desligamento do GDI+ e quebra ao sair.
+  clearFontCache();
   delete g_baseImg;
   delete g_sheetImg;
   if (g_famSemi && g_famSemi != g_famUi) delete g_famSemi;
