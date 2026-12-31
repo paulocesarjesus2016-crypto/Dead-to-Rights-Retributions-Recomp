@@ -18,15 +18,22 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
   em eventos** (sem timer nem render contínuo).
 - Abas **Início, Gráficos, Controles, Troféus e Tradução**, além do modal Sobre.
 - **JOGAR** executa
-  `out\build\win-amd64\Release\DeadToRightsRecomp.exe --game_data_root="<raiz>\game"`.
-  Na aba **Início**, o botão **Selecionar jogo** (ao lado do selo de versão) abre o
-  seletor de pasta a qualquer momento e mostra `Pasta do jogo: <raiz>` na barra de
-  status. Se o launcher estiver numa pasta sem o jogo compilado (por exemplo, o `.exe`
-  baixado sozinho), ele procura o projeto na raiz dos discos fixos
-  (`<disco>:\DeadToRightsRecomp`) e, se não achar, o botão **JOGAR** também abre o
-  seletor. A pasta escolhida (ou a pasta `Release`) é normalizada até a raiz que contém
-  `out\build\win-amd64\Release\DeadToRightsRecomp.exe` e fica gravada em
-  `DeadToRightsLauncher.ini` (`[jogo] root_dir`), sendo reutilizada nos próximos inícios.
+  `out\build\win-amd64\Release\DeadToRightsRecomp.exe --game_data_root="<raiz>\game"`
+  (ou `--game_data_root="<raiz>"` quando `Default.xex` está direto na raiz).
+  O launcher identifica a pasta do jogo por `game\Default.xex` (layout do projeto) ou
+  `Default.xex` na própria raiz (pasta portátil onde a pessoa coloca o jogo); a barra de
+  status mostra `Pronto para jogar • <raiz>`, avisa
+  `Coloque os arquivos do jogo em game\ (falta Default.xex).` quando o executável existe
+  mas os arquivos originais não, e avisa
+  `Jogo identificado, mas falta o executável compilado.` quando só há o jogo. Sem
+  `Default.xex`, **JOGAR** não inicia o jogo. Na aba **Início**, o botão **Selecionar
+  jogo** (ao lado do selo de versão) abre o seletor de pasta a qualquer momento. Se o
+  launcher estiver numa pasta sem projeto local, ele procura em cada disco fixo
+  `<disco>:\DeadToRightsRecomp`; se não achar, **JOGAR** também abre o seletor. A pasta
+  escolhida é normalizada para a raiz com `out\build\win-amd64\Release\DeadToRightsRecomp.exe`
+  ou `game\Default.xex` e fica gravada em `DeadToRightsLauncher.ini` (`[jogo] root_dir`),
+  sendo reutilizada nos próximos inícios. Se a pasta ao lado do launcher tiver o jogo
+  local (`game\Default.xex`) e o executável, ela tem prioridade sobre o INI.
 - **Gráficos**: fullscreen, resolução, driver (D3D12/Vulkan), VSync, limite de FPS,
   escala de renderização, anisotrópico, MSAA 2x, shaders assíncronos, half-pixel, tearing,
   botão **Aplicar perfil de baixo consumo**, salvar/recarregar. Tudo é gravado no
@@ -195,18 +202,31 @@ Gera `DeadToRightsLauncher.exe` na raiz do projeto. Opções: `-Output <exe>`,
 ```
 
 O launcher detecta a raiz subindo a partir da própria pasta até encontrar
-`out\build\win-amd64\Release\DeadToRightsRecomp.exe` (ou `CMakeLists.txt`). Ele pode
-ficar na raiz do projeto ou em `launcher\build\`. Se não encontrar o projeto ao redor
-(ex.: `DeadToRightsLauncher.exe` baixado do release numa pasta qualquer), procura em
-cada disco fixo a pasta `<disco>:\DeadToRightsRecomp` e, achando, grava a raiz em
+`out\build\win-amd64\Release\DeadToRightsRecomp.exe` (ou `CMakeLists.txt`, ou
+`game\Default.xex`, ou `Default.xex`). Ele pode ficar na raiz do projeto ou em
+`launcher\build\`. Se não encontrar nada ao redor (ex.: `DeadToRightsLauncher.exe`
+baixado do release numa pasta qualquer), procura em cada disco fixo a pasta
+`<disco>:\DeadToRightsRecomp` e, achando, grava a raiz em
 `DeadToRightsLauncher.ini` (`[jogo] root_dir`). Se mesmo assim não achar, a barra de
 status mostra `Jogo não encontrado. Use Selecionar jogo para escolher a pasta.` e tanto
 o botão **Selecionar jogo** (aba Início) quanto **JOGAR** abrem o seletor de pasta;
 escolha a raiz do projeto (a que contém
-`out\build\win-amd64\Release\DeadToRightsRecomp.exe`) ou a própria pasta `Release`.
-A escolha é salva no mesmo INI e a barra de status confirma `Pasta do jogo: <raiz>`;
-uma pasta inválida mostra o caminho escolhido no aviso. Sem o jogo compilado (o release
-não inclui `DeadToRightsRecomp.exe` nem os arquivos de `game/`) não há como iniciar o jogo.
+`out\build\win-amd64\Release\DeadToRightsRecomp.exe`), a pasta `Release`, a pasta
+`game` ou a pasta onde estão os arquivos originais (`Default.xex`). A escolha é salva
+no mesmo INI e a barra de status confirma `Pasta do jogo: <raiz>`; uma pasta inválida
+mostra o caminho escolhido no aviso. Sem o executável compilado (o release não inclui
+`DeadToRightsRecomp.exe`) o launcher identifica a pasta do jogo mas não inicia; sem
+`game\Default.xex` (o release também não inclui os arquivos de `game/`) o launcher
+avisa e não inicia o jogo.
+
+**Pasta portátil com os assets:** `Desktop\Nova pasta` foi montada como pacote
+completo (`DeadToRightsLauncher.exe`, `DeadToRightsRecomp.toml`, `traduzir_ptbr.py`,
+`LEIA-ME.txt`, `out\build\win-amd64\Release\` com o executável compilado e DLLs, e
+`game\LEIA-ME.txt`): basta copiar os arquivos originais do jogo para `game\` (ou
+`Default.xex` + pastas direto na raiz) para o launcher identificar
+`Pronto para jogar • <pasta>`. O INI existente continua apontando
+`E:\DeadToRightsRecomp` enquanto `game\Default.xex` não existir nessa pasta; quando
+existir, o launcher passa a usar a pasta local e grava isso no INI.
 
 ## Estado verificado
 
@@ -225,7 +245,14 @@ não inclui `DeadToRightsRecomp.exe` nem os arquivos de `game/`) não há como i
   alternar o som; botão **Selecionar jogo** na aba Início: abre o seletor a qualquer
   momento, cancelar mantém a pasta, pasta válida mostra `Pasta do jogo: E:\DeadToRightsRecomp`,
   pasta inválida mostra o caminho no aviso e reabre o seletor (sem abrir o jogo nesse
-  teste); testes de inicialização do jogo (31/12/2026): sem overlay renderiza a logo
+  teste); launcher portátil (31/12/2026, sem abrir o jogo): pasta com runtime +
+  `game\Default.xex` mostra `Pronto para jogar • <raiz>`, pasta com runtime mas sem
+  `Default.xex` mostra `Coloque os arquivos do jogo em game\ (falta Default.xex).` e
+  **JOGAR** não inicia, `Default.xex` direto na raiz também é identificado, pasta só
+  com o jogo mostra `Jogo identificado, mas falta o executável compilado.`, launcher
+  sozinho encontra `E:\DeadToRightsRecomp` e grava o INI, pasta local com jogo tem
+  prioridade sobre INI e seletor aceita `<pasta>\game` normalizando para `<pasta>`;
+  testes de inicialização do jogo (31/12/2026): sem overlay renderiza a logo
   Namco, overlay vazio e cópias idênticas dos 13 `.xen` renderizam, overlay com
   `w_main_world.xen` modificado deixa tela preta e os 12 stringtables chegam à logo
   Namco; auditoria AVX do executável
