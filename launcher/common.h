@@ -72,6 +72,7 @@ enum Act {
   A_OpenGame,
   A_OpenReadme,
   A_OpenOverlay,
+  A_SelectGame,
   A_CloseModal,
   A_DialogSink
 };

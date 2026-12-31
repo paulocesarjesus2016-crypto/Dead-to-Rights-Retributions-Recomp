@@ -370,6 +370,8 @@ static void drawHome(gd::Graphics& g) {
     strokeRound(g, 1030.0f, 543.0f, 223.0f, 65.0f, 10.0f, col(255, 172, 150, 210), 1.6f);
   }
   addHit(H_Play, 0, 1030.0f, 543.0f, 223.0f, 65.0f);
+  // Selecao da pasta do jogo, ao lado do selo de versao.
+  drawButton(g, 852.0f, 611.0f, 164.0f, 36.0f, L"Selecionar jogo", BtnSecondary, A_SelectGame);
 }
 
 static void drawModal(gd::Graphics& g) {

@@ -357,7 +357,7 @@ void launchGame() {
         saveIni();
         loadSettings();
       } else if (!locateProjectInteractive()) {
-        g_status = L"Jogo n\u00e3o encontrado. Clique em JOGAR para escolher a pasta do projeto.";
+        g_status = L"Jogo n\u00e3o encontrado. Use Selecionar jogo para escolher a pasta.";
         MessageBeep(MB_ICONWARNING);
         return;
       }
@@ -454,6 +454,13 @@ void doAction(int action) {
       if (!openWithShell(g_overlayDir)) g_status = L"N\u00e3o consegui abrir traducao_ptbr.";
       break;
     }
+    case A_SelectGame:
+      if (locateProjectInteractive()) {
+        g_status = L"Pasta do jogo: " + g_rootDir;
+      } else {
+        g_status = L"Sele\u00e7\u00e3o de pasta cancelada.";
+      }
+      break;
     case A_CloseModal:
       g_modalAbout = false;
       break;
@@ -709,7 +716,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   buildUnlockWav();
   loadAssets();
   if (!g_projectFound) {
-    g_status = L"Jogo n\u00e3o encontrado. Clique em JOGAR para escolher a pasta do projeto.";
+    g_status = L"Jogo n\u00e3o encontrado. Use Selecionar jogo para escolher a pasta.";
   }
 
   WNDCLASSEXW wc{};

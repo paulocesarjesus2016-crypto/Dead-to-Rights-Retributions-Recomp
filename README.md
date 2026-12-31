@@ -19,10 +19,12 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
 - Abas **Início, Gráficos, Controles, Troféus e Tradução**, além do modal Sobre.
 - **JOGAR** executa
   `out\build\win-amd64\Release\DeadToRightsRecomp.exe --game_data_root="<raiz>\game"`.
-  Se o launcher estiver numa pasta sem o jogo compilado (por exemplo, o `.exe` baixado
-  sozinho), ele procura o projeto na raiz dos discos fixos (`<disco>:\DeadToRightsRecomp`)
-  e, se não achar, o botão abre um seletor de pasta; a pasta escolhida (ou a pasta
-  `Release`) é normalizada até a raiz que contém
+  Na aba **Início**, o botão **Selecionar jogo** (ao lado do selo de versão) abre o
+  seletor de pasta a qualquer momento e mostra `Pasta do jogo: <raiz>` na barra de
+  status. Se o launcher estiver numa pasta sem o jogo compilado (por exemplo, o `.exe`
+  baixado sozinho), ele procura o projeto na raiz dos discos fixos
+  (`<disco>:\DeadToRightsRecomp`) e, se não achar, o botão **JOGAR** também abre o
+  seletor. A pasta escolhida (ou a pasta `Release`) é normalizada até a raiz que contém
   `out\build\win-amd64\Release\DeadToRightsRecomp.exe` e fica gravada em
   `DeadToRightsLauncher.ini` (`[jogo] root_dir`), sendo reutilizada nos próximos inícios.
 - **Gráficos**: fullscreen, resolução, driver (D3D12/Vulkan), VSync, limite de FPS,
@@ -104,6 +106,14 @@ python -X utf8 tools\traduzir_ptbr.py --backend bing   # Bing (fallback; usado n
 
 Depois, na aba **Tradução** do launcher, ative **Ativar overlay ao iniciar o jogo**
 (grava `title.game_vfs_overlay = "<raiz>\\traducao_ptbr"`).
+
+> **Atenção (teste de inicialização em 31/12/2026):** o overlay estrito completo deixou o
+> jogo em tela preta ao iniciar. Em testes isolados, sem overlay o jogo renderiza (logo
+> Namco); com o overlay, o arquivo `traducao_ptbr\Packages\us\w_main_world.xen` (9 tabelas,
+> 492 ocorrências) sozinho reproduz a tela preta; os outros 12 `.xen` de stringtables
+> chegaram à logo Namco, mas não foram validados em gameplay completo. Por isso o overlay
+> fica **desligado** (`game_vfs_overlay = ""`) até ser corrigido; não ative o toggle
+> enquanto isso.
 
 **Status real da tradução do jogo:** parcial e não validada em gameplay. As 3.803
 strings elegíveis foram traduzidas (3.801 chaves distintas no cache, 0 sem tradução):
@@ -190,11 +200,13 @@ ficar na raiz do projeto ou em `launcher\build\`. Se não encontrar o projeto ao
 (ex.: `DeadToRightsLauncher.exe` baixado do release numa pasta qualquer), procura em
 cada disco fixo a pasta `<disco>:\DeadToRightsRecomp` e, achando, grava a raiz em
 `DeadToRightsLauncher.ini` (`[jogo] root_dir`). Se mesmo assim não achar, a barra de
-status mostra `Jogo não encontrado. Clique em JOGAR para escolher a pasta do projeto.`
-e o botão **JOGAR** abre o seletor de pasta; escolha a raiz do projeto (a que contém
+status mostra `Jogo não encontrado. Use Selecionar jogo para escolher a pasta.` e tanto
+o botão **Selecionar jogo** (aba Início) quanto **JOGAR** abrem o seletor de pasta;
+escolha a raiz do projeto (a que contém
 `out\build\win-amd64\Release\DeadToRightsRecomp.exe`) ou a própria pasta `Release`.
-A escolha é salva no mesmo INI. Sem o jogo compilado (o release não inclui
-`DeadToRightsRecomp.exe` nem os arquivos de `game/`) não há como iniciar o jogo.
+A escolha é salva no mesmo INI e a barra de status confirma `Pasta do jogo: <raiz>`;
+uma pasta inválida mostra o caminho escolhido no aviso. Sem o jogo compilado (o release
+não inclui `DeadToRightsRecomp.exe` nem os arquivos de `game/`) não há como iniciar o jogo.
 
 ## Estado verificado
 
@@ -210,7 +222,13 @@ A escolha é salva no mesmo INI. Sem o jogo compilado (o release não inclui
   teste anterior, status orientando o seletor, **JOGAR** abrindo o seletor de pasta,
   cancelamento sem efeito, escolha de `E:\DeadToRightsRecomp` iniciando o jogo,
   `[jogo] root_dir` gravado no INI, pasta lembrada após reiniciar e preservada ao
-  alternar o som; auditoria AVX do executável
+  alternar o som; botão **Selecionar jogo** na aba Início: abre o seletor a qualquer
+  momento, cancelar mantém a pasta, pasta válida mostra `Pasta do jogo: E:\DeadToRightsRecomp`,
+  pasta inválida mostra o caminho no aviso e reabre o seletor (sem abrir o jogo nesse
+  teste); testes de inicialização do jogo (31/12/2026): sem overlay renderiza a logo
+  Namco, overlay vazio e cópias idênticas dos 13 `.xen` renderizam, overlay com
+  `w_main_world.xen` modificado deixa tela preta e os 12 stringtables chegam à logo
+  Namco; auditoria AVX do executável
   (0 instruções VEX); ferramenta de tradução: execução online via Bing (3.268 strings,
   0 falhas, cache completo com 3.801 chaves), geração do overlay estrito (13 arquivos,
   1.728 ocorrências) e validação byte a byte de slots, `len`, cabeçalho, stream 2 e
@@ -219,6 +237,7 @@ A escolha é salva no mesmo INI. Sem o jogo compilado (o release não inclui
   tratamento de HTTP 429 testados.
 - **Não verificado**: clique físico com mouse real (a sessão estava em outro app
   fullscreen; os testes usaram mensagens equivalentes), validação do overlay de tradução
-  em gameplay (o jogo não foi reaberto após a geração do overlay), validação do modo
+  em gameplay (o overlay estrito completo quebrou a inicialização em teste de boot;
+  os 12 stringtables restantes não foram testados além da logo), validação do modo
   `--repack` em gameplay e qualidade/revisão da tradução automática; a tradução do jogo
   é parcial por limitação estrutural (2.027 strings traduzidas não cabem no slot).
