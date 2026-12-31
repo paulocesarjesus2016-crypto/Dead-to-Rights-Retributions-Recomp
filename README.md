@@ -20,8 +20,9 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
 - **JOGAR** executa
   `out\build\win-amd64\Release\DeadToRightsRecomp.exe --game_data_root="<raiz>\game"`.
   Se o launcher estiver numa pasta sem o jogo compilado (por exemplo, o `.exe` baixado
-  sozinho), o botão abre um seletor de pasta para localizar o projeto; a pasta escolhida
-  (ou a pasta `Release`) é normalizada até a raiz que contém
+  sozinho), ele procura o projeto na raiz dos discos fixos (`<disco>:\DeadToRightsRecomp`)
+  e, se não achar, o botão abre um seletor de pasta; a pasta escolhida (ou a pasta
+  `Release`) é normalizada até a raiz que contém
   `out\build\win-amd64\Release\DeadToRightsRecomp.exe` e fica gravada em
   `DeadToRightsLauncher.ini` (`[jogo] root_dir`), sendo reutilizada nos próximos inícios.
 - **Gráficos**: fullscreen, resolução, driver (D3D12/Vulkan), VSync, limite de FPS,
@@ -186,13 +187,14 @@ Gera `DeadToRightsLauncher.exe` na raiz do projeto. Opções: `-Output <exe>`,
 O launcher detecta a raiz subindo a partir da própria pasta até encontrar
 `out\build\win-amd64\Release\DeadToRightsRecomp.exe` (ou `CMakeLists.txt`). Ele pode
 ficar na raiz do projeto ou em `launcher\build\`. Se não encontrar o projeto ao redor
-(ex.: `DeadToRightsLauncher.exe` baixado do release numa pasta qualquer), a barra de
+(ex.: `DeadToRightsLauncher.exe` baixado do release numa pasta qualquer), procura em
+cada disco fixo a pasta `<disco>:\DeadToRightsRecomp` e, achando, grava a raiz em
+`DeadToRightsLauncher.ini` (`[jogo] root_dir`). Se mesmo assim não achar, a barra de
 status mostra `Jogo não encontrado. Clique em JOGAR para escolher a pasta do projeto.`
 e o botão **JOGAR** abre o seletor de pasta; escolha a raiz do projeto (a que contém
 `out\build\win-amd64\Release\DeadToRightsRecomp.exe`) ou a própria pasta `Release`.
-A escolha é salva em `DeadToRightsLauncher.ini` (`[jogo] root_dir`). Sem o jogo
-compilado (o release não inclui `DeadToRightsRecomp.exe` nem os arquivos de `game/`)
-não há como iniciar o jogo.
+A escolha é salva no mesmo INI. Sem o jogo compilado (o release não inclui
+`DeadToRightsRecomp.exe` nem os arquivos de `game/`) não há como iniciar o jogo.
 
 ## Estado verificado
 
@@ -202,8 +204,11 @@ não há como iniciar o jogo.
   persistência INI), idioma 1↔9, toggle de overlay (liga/desliga/religa gravando
   `game_vfs_overlay`), modal Sobre, minimizar/maximizar e **JOGAR** (processo do jogo
   iniciado com `--game_data_root` e encerrado em seguida); launcher copiado sozinho para
-  uma pasta sem projeto: status orientando o seletor, **JOGAR** abrindo o seletor de
-  pasta, cancelamento sem efeito, escolha de `E:\DeadToRightsRecomp` iniciando o jogo,
+  uma pasta sem projeto: busca automática em `<disco>:\DeadToRightsRecomp` encontra
+  `E:\DeadToRightsRecomp`, grava `[jogo] root_dir` no INI e **JOGAR** inicia o jogo sem
+  diálogo (inclusive após reiniciar o launcher); com a busca automática desativada no
+  teste anterior, status orientando o seletor, **JOGAR** abrindo o seletor de pasta,
+  cancelamento sem efeito, escolha de `E:\DeadToRightsRecomp` iniciando o jogo,
   `[jogo] root_dir` gravado no INI, pasta lembrada após reiniciar e preservada ao
   alternar o som; auditoria AVX do executável
   (0 instruções VEX); ferramenta de tradução: execução online via Bing (3.268 strings,

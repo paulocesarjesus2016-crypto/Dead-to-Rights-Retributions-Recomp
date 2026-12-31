@@ -293,6 +293,19 @@ std::wstring normalizeRoot(const std::wstring& picked) {
   return L"";
 }
 
+// Procura o projeto na raiz dos discos fixos (ex.: E:\DeadToRightsRecomp).
+std::wstring findProjectOnDrives() {
+  wchar_t drives[512] = {};
+  DWORD n = GetLogicalDriveStringsW(511, drives);
+  if (n == 0 || n > 511) return L"";
+  for (const wchar_t* d = drives; *d; d += wcslen(d) + 1) {
+    if (GetDriveTypeW(d) != DRIVE_FIXED) continue;
+    std::wstring root = std::wstring(d) + L"DeadToRightsRecomp";
+    if (fileExists(root + L"\\out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe")) return root;
+  }
+  return L"";
+}
+
 std::wstring pickRootFolder() {
   HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   BROWSEINFOW bi{};
@@ -325,9 +338,9 @@ bool locateProjectInteractive() {
       return true;
     }
     MessageBoxW(g_hwnd,
-                L"A pasta escolhida n\u00e3o cont\u00e9m o jogo compilado.\n\n"
-                L"Escolha a pasta do projeto DeadToRightsRecomp, que tem "
-                L"out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe.",
+                (L"A pasta escolhida n\u00e3o cont\u00e9m o jogo compilado:\n" + picked + L"\n\n"
+                 L"Escolha a pasta do projeto DeadToRightsRecomp, que tem "
+                 L"out\\build\\win-amd64\\Release\\DeadToRightsRecomp.exe.").c_str(),
                 L"Dead to Rights: Retribution \u2014 Recomp PC", MB_OK | MB_ICONWARNING);
   }
   return false;
@@ -336,7 +349,14 @@ bool locateProjectInteractive() {
 void launchGame() {
   if (!fileExists(g_gameExe)) {
     if (!g_projectFound) {
-      if (!locateProjectInteractive()) {
+      std::wstring found = findProjectOnDrives();
+      if (!found.empty()) {
+        applyRootPaths(found);
+        g_iniRoot = found;
+        g_projectFound = true;
+        saveIni();
+        loadSettings();
+      } else if (!locateProjectInteractive()) {
         g_status = L"Jogo n\u00e3o encontrado. Clique em JOGAR para escolher a pasta do projeto.";
         MessageBeep(MB_ICONWARNING);
         return;
@@ -674,6 +694,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     if (!saved.empty()) {
       applyRootPaths(saved);
       g_projectFound = true;
+    }
+  }
+  if (!g_projectFound) {
+    std::wstring found = findProjectOnDrives();
+    if (!found.empty()) {
+      applyRootPaths(found);
+      g_iniRoot = found;
+      g_projectFound = true;
+      saveIni();
     }
   }
   loadSettings();
