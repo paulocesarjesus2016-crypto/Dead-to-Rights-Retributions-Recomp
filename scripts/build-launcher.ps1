@@ -49,7 +49,7 @@ $rc = Find-Tool -Explicit $Windres -Name 'windres'
 $binDir = Split-Path -Parent $cxx
 $env:PATH = "$binDir;$env:PATH"
 
-foreach ($asset in @('app.ico', 'art\base.png', 'art\trophies.png', 'data\trofeus_ptbr.tsv', 'app.manifest', 'resources.rc', 'runtime_embed.tsv')) {
+foreach ($asset in @('app.ico', 'art\base.png', 'art\trophies.png', 'data\trofeus_ptbr.tsv', 'app.manifest', 'resources.rc', 'runtime_embed.tsv', 'overlay_embed.tsv')) {
     if (-not (Test-Path -LiteralPath (Join-Path $launcher $asset))) { throw "Recurso ausente: launcher\$asset" }
 }
 
@@ -103,6 +103,36 @@ if ($embedMissing.Count -eq 0 -and $embedLines.Count -gt 0) {
     $objects += $embedObj
 } else {
     Write-Host ("[launcher] runtime embutido: ausente ({0}); launcher sem runtime embutido" -f ($embedMissing -join ', '))
+}
+
+# Overlay de traducao PT-BR (opcional): .xen ja alinhados em traducao_ptbr\Packages\us.
+$overlayTsv = Join-Path $launcher 'overlay_embed.tsv'
+$overlayLines = @()
+$overlayMissing = @()
+foreach ($line in Get-Content -LiteralPath $overlayTsv -Encoding UTF8) {
+    $t = $line.Trim()
+    if (-not $t -or $t.StartsWith('#')) { continue }
+    $parts = $t.Split('|', 2)
+    if ($parts.Count -ne 2) { continue }
+    $id = $parts[0].Trim()
+    $name = $parts[1].Trim()
+    $src = Join-Path $root ('traducao_ptbr\Packages\us\' + $name)
+    if (-not (Test-Path -LiteralPath $src)) { $overlayMissing += $name; continue }
+    $overlayLines += ('{0} RCDATA "{1}"' -f $id, ((Resolve-Path -LiteralPath $src).Path -replace '\\', '/'))
+}
+if ($overlayMissing.Count -eq 0 -and $overlayLines.Count -gt 0) {
+    Write-Host ("[launcher] overlay embutido: {0} arquivos" -f $overlayLines.Count)
+    $overlayRc = Join-Path $build 'overlay_embed.rc'
+    $overlayManifest = (Resolve-Path -LiteralPath $overlayTsv).Path -replace '\\', '/'
+    $content = @('// Gerado por scripts\build-launcher.ps1 (nao versionar)',
+                 ('106 RCDATA "{0}"' -f $overlayManifest)) + $overlayLines
+    Set-Content -LiteralPath $overlayRc -Value $content -Encoding ASCII
+    $overlayObj = Join-Path $build 'overlay_embed.res.o'
+    $code = Invoke-Tool -Exe $rc -Arguments @('-I', $launcher, '--input', $overlayRc, '--output', $overlayObj, '--output-format=coff')
+    if ($code -ne 0) { throw "Falha ao compilar overlay_embed.rc (exit=$code)" }
+    $objects += $overlayObj
+} else {
+    Write-Host ("[launcher] overlay embutido: ausente ({0}); launcher sem overlay embutido" -f ($overlayMissing -join ', '))
 }
 
 # O gcc do MinGW-w64 injeta automaticamente um default-manifest.o (manifest ID 1) em todo link.

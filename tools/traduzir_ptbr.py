@@ -12,7 +12,8 @@ O que faz:
   * aplica a traducao NO MESMO SLOT UTF-16 da string original quando ela cabe no
     orcamento de caracteres original (traducao in-place, sem mover offsets);
   * recompacta apenas o stream 1 (zlib nivel 9), atualiza o tamanho comprimido no
-    cabecalho e preserva o stream 2 / padding / cauda byte a byte;
+    cabecalho e recalcula o padding de zeros para alinhar stream 2 e fim do arquivo
+    a 16 bytes (como em todos os .xen originais), preservando o stream 2 byte a byte;
   * grava somente os .xen modificados em traducao_ptbr/Packages/us/ e um relatorio
     em traducao_ptbr/relatorio_ptbr.json. O diretorio game/ nunca e alterado.
 
@@ -55,6 +56,7 @@ REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 BASE_PAT = b"\x00\x00\x00\x00\x00\x00\x04\x00"  # inicio do cabecalho da tabela
 SIGN_PAT = b"\x00\x00\x00\x3c"                  # campo u32 = 0x3c em base+0x20
 XEN_HEADER = 0x190
+XEN_ALIGN = 16
 OFF_COMP1, OFF_UNCOMP1 = 0x140, 0x144
 OFF_UNCOMP2, OFF_COMP2 = 0x178, 0x188
 API_URL = "https://translate.googleapis.com/translate_a/single"
@@ -117,22 +119,37 @@ def parse_xen(raw: bytes) -> dict:
     return {"header": raw[:XEN_HEADER], "streams": streams}
 
 
+def _align16(n: int) -> int:
+    return (n + XEN_ALIGN - 1) & ~(XEN_ALIGN - 1)
+
+
 def rebuild_xen(raw: bytes, parsed: dict, new_blob: bytes) -> bytes:
-    """Recompacta o stream 1 e preserva padding, stream 2 e cauda originais."""
-    s1 = parsed["streams"][0]
+    """Recompacta o stream 1 e realinha o padding a 16 bytes.
+
+    Todos os .xen originais tem o inicio do stream 2 em align16(0x190 + comp1) e o
+    fim do arquivo em align16(fim do ultimo stream), com zeros no padding. O loader
+    depende desse alinhamento; preservar o padding antigo quando comp1 muda desloca
+    o stream 2 e quebra a leitura. O stream 2 e preservado byte a byte (os bytes
+    comprimidos originais sao copiados sem recompressao).
+    """
     uncomp1 = struct.unpack_from(">I", raw, OFF_UNCOMP1)[0]
     if len(new_blob) != uncomp1:
         raise XenError(f"stream 1 mudou de tamanho ({len(new_blob)} != {uncomp1})")
     comp1 = zlib.compress(new_blob, 9)
     header = bytearray(parsed["header"])
     struct.pack_into(">I", header, OFF_COMP1, len(comp1))
-    end_old_s1 = s1["off"] + s1["comp_len"]
+    out = bytearray(header)
+    out += comp1
+    out += b"\x00" * (_align16(len(out)) - len(out))
     if len(parsed["streams"]) > 1:
-        s2_off = parsed["streams"][1]["off"]
-        gap_and_rest = raw[end_old_s1:s2_off] + raw[s2_off:]
-    else:
-        gap_and_rest = raw[end_old_s1:]
-    out = bytes(header) + comp1 + gap_and_rest
+        s2 = parsed["streams"][1]
+        out += raw[s2["off"]:s2["off"] + s2["comp_len"]]
+        out += b"\x00" * (_align16(len(out)) - len(out))
+    # Sem stream 2 a cauda original e apenas o padding de zeros ate o proximo
+    # multiplo de 16; o novo padding ja foi acrescentado acima.
+    if len(out) % XEN_ALIGN != 0:
+        raise XenError("arquivo reconstruido nao ficou alinhado a 16 bytes")
+    out = bytes(out)
     # sanity check: o arquivo reconstruido precisa ser lido de volta
     check = parse_xen(out)
     if len(check["streams"]) != len(parsed["streams"]):
@@ -142,6 +159,9 @@ def rebuild_xen(raw: bytes, parsed: dict, new_blob: bytes) -> bytes:
     for old_s, new_s in zip(parsed["streams"][1:], check["streams"][1:]):
         if old_s["blob"] != new_s["blob"]:
             raise XenError("roundtrip do stream 2 divergiu")
+        if raw[old_s["off"]:old_s["off"] + old_s["comp_len"]] != \
+                out[new_s["off"]:new_s["off"] + new_s["comp_len"]]:
+            raise XenError("stream 2 comprimido nao foi preservado byte a byte")
     return out
 
 

@@ -1,0 +1,16 @@
+# Overlay de traducao PT-BR embutido no launcher (id|arquivo). Os arquivos sao lidos
+# de traducao_ptbr\Packages\us na hora do build e extraidos para <raiz>\traducao_ptbr.
+# O proprio TSV vira o recurso RCDATA 106 (manifesto); os arquivos usam os ids abaixo.
+301|w_main_stringtableslevel1.xen
+302|w_main_stringtableslevel10.xen
+303|w_main_stringtableslevel11.xen
+304|w_main_stringtableslevel2.xen
+305|w_main_stringtableslevel3.xen
+306|w_main_stringtableslevel4.xen
+307|w_main_stringtableslevel5.xen
+308|w_main_stringtableslevel6.xen
+309|w_main_stringtableslevel7.xen
+310|w_main_stringtableslevel8.xen
+311|w_main_stringtableslevel9.xen
+312|w_main_stringtableslevelprolog.xen
+313|w_main_world.xen

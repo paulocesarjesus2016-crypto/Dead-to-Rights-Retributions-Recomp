@@ -41,13 +41,23 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
 - **Runtime embutido**: o `DeadToRightsLauncher.exe` empacota como recursos `RCDATA`
   (IDs 201–222, manifesto `runtime_embed.tsv` no ID 105) o `DeadToRightsRecomp.exe`
   compilado, as 20 DLLs do SDK ReXGlue/SDL3/Tracy e o `DeadToRightsRecomp.toml` limpo de
-  `config/` (22 arquivos, 83.222.196 bytes; launcher final com 85.820.414 bytes). Na
-  primeira execução em uma pasta sem o runtime externo, o launcher extrai tudo para
-  `%LOCALAPPDATA%\DeadToRightsRecomp\runtime` (via arquivo `.tmp` + `MoveFileEx`), sem
-  nunca sobrescrever o TOML do jogador; nas execuções seguintes só regrava o que estiver
-  ausente ou com tamanho diferente. O TOML extraído é o perfil de baixo consumo limpo
-  (`game_vfs_overlay = ""`). Se `out\build\win-amd64\Release\DeadToRightsRecomp.exe`
-  existir ao lado do jogo, ele é usado e nada é extraído.
+  `config/` (22 arquivos, 83.222.196 bytes). Na primeira execução em uma pasta sem o
+  runtime externo, o launcher extrai tudo para `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`
+  (via arquivo `.tmp` + `MoveFileEx`), sem nunca sobrescrever o TOML do jogador; nas
+  execuções seguintes só regrava o que estiver ausente ou com tamanho diferente. O TOML
+  extraído é o perfil de baixo consumo limpo; o overlay de tradução é ativado nele em
+  seguida (veja abaixo). Se `out\build\win-amd64\Release\DeadToRightsRecomp.exe` existir
+  ao lado do jogo, ele é usado e nada é extraído.
+- **Overlay de tradução embutido**: o launcher também empacota os 13 `.xen` do overlay
+  PT-BR (IDs 301–313, manifesto `overlay_embed.tsv` no ID 106; 684.800 bytes no total).
+  Ao identificar a raiz do jogo, o launcher extrai/atualiza os arquivos em
+  `<raiz>\traducao_ptbr\Packages\us` (compara o conteúdo; só regrava se ausente ou
+  diferente) e grava `title.game_vfs_overlay = "<raiz>\\traducao_ptbr"` no TOML na
+  primeira execução, deixando o overlay **ativo por padrão**. O botão **Ativar overlay ao
+  iniciar o jogo** liga/desliga e persiste a escolha em `DeadToRightsLauncher.ini`
+  (`[prefs] overlay=0/1`); com `overlay=0` o launcher não reativa o overlay. Launcher
+  final: **86.508.854 bytes**, SHA-256
+  `53593976608de68d3812591957338e1796734e266b672bbe640210f160b094ce`.
 - **Gráficos**: fullscreen, resolução, driver (D3D12/Vulkan), VSync, limite de FPS,
   escala de renderização, anisotrópico, MSAA 2x, shaders assíncronos, half-pixel, tearing,
   botão **Aplicar perfil de baixo consumo**, salvar/recarregar. Tudo é gravado no
@@ -91,7 +101,7 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
 | --- | --- |
 | Launcher (UI, mensagens, abas) | 100% em PT-BR |
 | 50 troféus (nomes, descrições, ícones) | 100% em PT-BR |
-| Textos do jogo (`tools/traduzir_ptbr.py`) | **Parcial por estrutura**: 1.362 das 3.803 strings traduzidas cabem no slot original (1.728 ocorrências em 13 arquivos); as demais ficam em inglês |
+| Textos do jogo (`tools/traduzir_ptbr.py`) | **Parcial por estrutura, ativa por padrão**: 1.362 das 3.803 strings traduzidas cabem no slot original (1.728 ocorrências em 13 arquivos, overlay embutido no launcher); as demais ficam em inglês |
 
 O script `tools/traduzir_ptbr.py` (Python 3, somente biblioteca padrão):
 
@@ -112,7 +122,10 @@ O script `tools/traduzir_ptbr.py` (Python 3, somente biblioteca padrão):
      da mesma região (atualiza `f0`/`f1` dos registros e reaproveita o NUL das strings
      vizinhas para registros vazios), aplicando também traduções maiores que o slot.
 5. Recompacta apenas o stream zlib 1 (nível 9), atualiza o tamanho comprimido no
-   cabeçalho e preserva stream 2, padding e cauda byte a byte.
+   cabeçalho e **recalcula o padding de zeros para alinhar o início do stream 2 e o fim
+   do arquivo a 16 bytes**, como em todos os 27 `.xen` originais. O stream 2 comprimido é
+   copiado byte a byte; só o padding muda de tamanho quando `comp1` muda. Reconstruir os
+   27 originais sem alterações com essa rotina reproduz os arquivos byte a byte.
 6. Grava somente os `.xen` modificados em `traducao_ptbr/Packages/us/` e o relatório
    `traducao_ptbr/relatorio_ptbr.json`.
 
@@ -125,28 +138,38 @@ python -X utf8 tools\traduzir_ptbr.py --backend bing   # Bing (fallback; usado n
 #         --no-batch, --repack (experimental), --out PASTA
 ```
 
-Depois, na aba **Tradução** do launcher, ative **Ativar overlay ao iniciar o jogo**
-(grava `title.game_vfs_overlay = "<raiz>\\traducao_ptbr"`).
+O launcher já traz o overlay embutido: extrai os 13 `.xen` para
+`<raiz>\traducao_ptbr\Packages\us` e ativa `title.game_vfs_overlay = "<raiz>\\traducao_ptbr"`
+**automaticamente** na primeira execução (ou ao selecionar outra pasta de jogo). Na aba
+**Tradução**, o botão **Ativar overlay ao iniciar o jogo** desliga/religa e grava
+`[prefs] overlay=0/1` no INI; desligado, o launcher grava `game_vfs_overlay = ""` e não
+reativa sozinho.
 
-> **Atenção (teste de inicialização em 31/12/2026):** o overlay estrito completo deixou o
-> jogo em tela preta ao iniciar. Em testes isolados, sem overlay o jogo renderiza (logo
-> Namco); com o overlay, o arquivo `traducao_ptbr\Packages\us\w_main_world.xen` (9 tabelas,
-> 492 ocorrências) sozinho reproduz a tela preta; os outros 12 `.xen` de stringtables
-> chegaram à logo Namco, mas não foram validados em gameplay completo. Por isso o overlay
-> fica **desligado** (`game_vfs_overlay = ""`) até ser corrigido; não ative o toggle
-> enquanto isso.
+> **Correção do alinhamento (31/12/2026):** o teste de inicialização anterior mostrou que
+> o overlay estrito completo deixava o jogo em tela preta; sem overlay o jogo renderiza a
+> logo Namco, com `w_main_world.xen` modificado sozinho também dava tela preta, e os 12
+> stringtables chegavam à logo. A causa encontrada offline foi o `rebuild_xen`: ele
+> preservava a quantidade antiga de zeros do padding, então o novo `comp1` desalinhava o
+> stream 2 (no `w_main_world.xen`, `0x620DF` em vez de `0x620E0`) e o fim do arquivo
+> (538.703 bytes em vez de múltiplo de 16). Todos os 27 `.xen` originais têm stream 2 e
+> fim alinhados a 16 bytes. O `rebuild_xen` foi corrigido para recalcular o padding; os 27
+> originais reconstruídos sem mudanças ficam **byte a byte idênticos** aos originais e o
+> novo `w_main_world.xen` do overlay põe o stream 2 em `0x620E0` e fecha em 538.704 bytes
+> (alinhado). O overlay inteiro foi regenerado e validado estruturalmente offline; a
+> inicialização em jogo com o overlay corrigido **não foi testada** (ordem de não abrir o
+> jogo).
 
 **Status real da tradução do jogo:** parcial e não validada em gameplay. As 3.803
 strings elegíveis foram traduzidas (3.801 chaves distintas no cache, 0 sem tradução):
 **1.362 cabem no slot original** (1.728 ocorrências em 13 arquivos = 34,5% dos 5.009
 registros com texto), 414 são idênticas ao inglês (nomes próprios etc.) e **2.027 não
 cabem** no slot (tradução mais longa que o original) e permanecem em inglês. O overlay
-estrito foi validado byte a byte (slots, `len`, cabeçalho, stream 2 e cauda), e
-`game/Packages/us` não foi alterado. A tradução foi obtida via **Bing Translator**
-(`--backend bing`, 3.268 strings em 315 tarefas, 0 falhas, ~320 s) porque o Google
-Translate bloqueou as requisições com **HTTP 429** durante a geração; a qualidade da
-tradução automática não foi revisada. O modo experimental `--repack` eleva a cobertura
-para **1.985 ocorrências** (+257, +14,9%) repactuando 4 tabelas, com validação
+estrito foi validado byte a byte (slots, `len`, cabeçalho, stream 2 byte a byte, padding
+e cauda alinhados a 16), e `game/Packages/us` não foi alterado. A tradução foi obtida via
+**Bing Translator** (`--backend bing`, 3.268 strings em 315 tarefas, 0 falhas, ~320 s)
+porque o Google Translate bloqueou as requisições com **HTTP 429** durante a geração; a
+qualidade da tradução automática não foi revisada. O modo experimental `--repack` eleva a
+cobertura para **1.985 ocorrências** (+257, +14,9%) repactuando 4 tabelas, com validação
 estrutural offline OK, mas **não foi validado em gameplay** e não é o overlay ativado
 por padrão.
 
@@ -163,6 +186,7 @@ launcher/                       codigo-fonte do launcher nativo
   data/trofeus_ptbr.tsv         catalogo PT-BR dos 50 trofeus
   *.cpp, *.h, resources.rc, app.ico, app.manifest
   runtime_embed.tsv             manifesto dos arquivos do runtime embutido (id|arquivo)
+  overlay_embed.tsv             manifesto dos .xen do overlay PT-BR embutido (id|arquivo)
 scripts/build-launcher.ps1      build do launcher com MinGW-w64
 tools/traduzir_ptbr.py          gerador do overlay de traducao PT-BR
 metadata/                       achievements.toml + icones 64x64 extraidos do XEX
@@ -211,8 +235,10 @@ Gera `DeadToRightsLauncher.exe` na raiz do projeto. Opções: `-Output <exe>`,
 `-Compiler <g++.exe>`, `-Windres <windres.exe>`. Quando
 `out\build\win-amd64\Release\` tem o executável compilado e as DLLs, o script embute o
 runtime inteiro (22 arquivos; o TOML vem de `config\DeadToRightsRecomp.toml`) e gera um
-launcher autocontido. Se algum arquivo do runtime faltar, avisa e gera o launcher sem
-runtime embutido.
+launcher autocontido. Se `traducao_ptbr\Packages\us\` tiver os 13 `.xen` gerados por
+`tools/traduzir_ptbr.py`, o script embute também o overlay (IDs 301–313, manifesto no ID
+106). Se algum arquivo do runtime ou do overlay faltar, avisa e gera o launcher sem
+aquele pacote embutido.
 
 ### 4. Executar
 
@@ -238,18 +264,22 @@ subpasta imediata). A escolha é salva no mesmo INI e a barra de status confirma
 Sem runtime externo em `<raiz>\out\build\win-amd64\Release\`, o launcher usa o runtime
 embutido: extrai os 22 arquivos para `%LOCALAPPDATA%\DeadToRightsRecomp\runtime` e
 executa o jogo de lá (o `--game_data_root` continua apontando para os arquivos
-originais ao lado do launcher/raiz escolhida). Sem `Default.xex` (o release não inclui
-os arquivos de `game/`) o launcher avisa e não inicia o jogo; sem runtime externo e
-sem runtime embutido (build de desenvolvimento feito sem a pasta `Release`), avisa
-`Jogo identificado, mas falta o executável compilado.` e não inicia. Falha de escrita no
-cache mostra `Falha ao extrair o jogo embutido.`.
+originais ao lado do launcher/raiz escolhida). O overlay embutido é extraído para
+`<raiz>\traducao_ptbr\Packages\us` e ativado no TOML do runtime. Sem `Default.xex` (o
+release não inclui os arquivos de `game/`) o launcher avisa e não inicia o jogo; sem
+runtime externo e sem runtime embutido (build de desenvolvimento feito sem a pasta
+`Release`), avisa `Jogo identificado, mas falta o executável compilado.` e não inicia.
+Falha de escrita no cache mostra `Falha ao extrair o jogo embutido.`; falha ao extrair o
+overlay mostra `Falha ao extrair o overlay de tradução.`.
 
-**Pasta portátil com os assets:** `Desktop\Nova pasta` tem o launcher autocontido e a
-pasta `Dead to Rights Retribution\` com os arquivos originais (`Default.xex`): o
-launcher identifica a pasta local (`Pronto para jogar • <pasta>`), extrai o runtime
-embutido para `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`, grava
-`root_dir=Desktop\Nova pasta` no INI e passa a usar essa pasta. O runtime extraído é
-idêntico byte a byte ao de `out\build\win-amd64\Release` (TOML limpo de `config/`).
+**Pasta portátil com os assets:** `Desktop\Nova pasta` tem o launcher autocontido, a
+pasta `Dead to Rights Retribution\` com os arquivos originais (`Default.xex`) e o overlay
+extraído em `traducao_ptbr\`. O launcher identifica a pasta local (`Pronto para jogar •
+<pasta>`), extrai o runtime embutido para `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`,
+grava `root_dir=Desktop\Nova pasta` no INI, extrai o overlay para a pasta local e grava
+`game_vfs_overlay = "<Desktop\Nova pasta>\traducao_ptbr"` no TOML do runtime. O runtime
+extraído é idêntico byte a byte ao de `out\build\win-amd64\Release` (TOML limpo de
+`config/`); o TOML do jogador depois recebe só o caminho do overlay.
 
 ## Estado verificado
 
@@ -285,23 +315,43 @@ idêntico byte a byte ao de `out\build\win-amd64\Release` (TOML limpo de `config
   em `E:\DeadToRightsRecomp` usou o runtime externo e não extraiu nada; `Desktop\Nova
   pasta` mostrou `Pronto para jogar • Desktop\Nova pasta` e o cache real em
   `%LOCALAPPDATA%` ficou com os 22 arquivos íntegros; em todos os testes
-  `jogo_aberto=False`; testes de inicialização do jogo (31/12/2026): sem overlay renderiza a logo
-  Namco, overlay vazio e cópias idênticas dos 13 `.xen` renderizam, overlay com
-  `w_main_world.xen` modificado deixa tela preta e os 12 stringtables chegam à logo
-  Namco; auditoria AVX do executável
+  `jogo_aberto=False`; overlay embutido + alinhamento (31/12/2026, sem abrir o jogo):
+  novo build gerou launcher de **86.508.854 bytes** (SHA-256
+  `53593976608de68d3812591957338e1796734e266b672bbe640210f160b094ce`) com 22 arquivos de
+  runtime + 13 `.xen` do overlay (IDs 301–313, manifesto 106); em pasta temporária com
+  `Dead to Rights Retribution\Default.xex` a primeira execução extraiu 22 arquivos de
+  runtime + 13 `.xen` idênticos em SHA-256 ao overlay do repositório, gravou
+  `game_vfs_overlay = "<raiz>\\traducao_ptbr"` no TOML e `root_dir=<raiz>` no INI; a
+  segunda execução não regravou overlay nem TOML (mtimes iguais); o botão da aba
+  Tradução (clique por `PostMessage`) desligou (`game_vfs_overlay = ""`, `overlay=0`),
+  religou (`overlay=1`) e o estado desligado persistiu após reiniciar sem forçar
+  reativação; o launcher do repositório usou o runtime externo sem extrair runtime e
+  manteve o overlay local (13 arquivos íntegros) gravando o caminho no TOML do projeto;
+  `Desktop\Nova pasta` recebeu o novo launcher, extraiu os 13 `.xen` idênticos ao
+  repositório e o TOML real em `%LOCALAPPDATA%` passou a apontar para
+  `Desktop\Nova pasta\traducao_ptbr`; em todos esses testes `jogo_aberto=False`; correção
+  do alinhamento: os 25 `.xen` com stream (os 2 stubs não têm stream) reconstruídos sem
+  mudanças com o novo `rebuild_xen` ficaram byte a byte idênticos aos originais; o
+  overlay regenerado (13 arquivos, 1.728 ocorrências) tem todos os 13 arquivos com
+  tamanho múltiplo de 16, padding de zeros, somente `comp1` alterado no cabeçalho,
+  stream 2 comprimido idêntico ao original e, no `w_main_world.xen` (538.704 bytes),
+  stream 2 em `0x620E0` (alinhado); `verify_overlay_final` passou (slots, `len`, stream
+  2, cauda e 1.728 ocorrências); testes de inicialização do jogo (31/12/2026, antes da
+  correção): sem overlay renderiza a logo Namco, overlay vazio e cópias idênticas dos 13
+  `.xen` renderizam, overlay antigo com `w_main_world.xen` modificado deixa tela preta e
+  os 12 stringtables chegam à logo Namco; auditoria AVX do executável
   (0 instruções VEX); ferramenta de tradução: execução online via Bing (3.268 strings,
   0 falhas, cache completo com 3.801 chaves), geração do overlay estrito (13 arquivos,
   1.728 ocorrências) e validação byte a byte de slots, `len`, cabeçalho, stream 2 e
-  cauda; roundtrip sem mudanças OK nos 27 `.xen` reais; `--repack` experimental validado
+  cauda; roundtrip sem mudanças OK nos `.xen` reais; `--repack` experimental validado
   byte a byte offline (4 tabelas repactadas, 1.985 ocorrências); retomada por cache e
   tratamento de HTTP 429 testados.
 - **Não verificado**: clique físico com mouse real (a sessão estava em outro app
   fullscreen; os testes usaram mensagens equivalentes), inicialização do jogo a partir
-  do runtime extraído em `%LOCALAPPDATA%\DeadToRightsRecomp\runtime` (os testes do
-  runtime embutido em 31/12/2026 não abriram o jogo; os arquivos são idênticos aos do
-  runtime externo, exceto o TOML, que no cache é o perfil limpo de `config/`),
-  validação do overlay de tradução
-  em gameplay (o overlay estrito completo quebrou a inicialização em teste de boot;
-  os 12 stringtables restantes não foram testados além da logo), validação do modo
-  `--repack` em gameplay e qualidade/revisão da tradução automática; a tradução do jogo
-  é parcial por limitação estrutural (2.027 strings traduzidas não cabem no slot).
+  do runtime extraído em `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`, inicialização do
+  jogo com o overlay corrigido (a ordem vigente é não abrir o jogo; o overlay antigo
+  quebrou o boot por causa do stream 2 desalinhado, a correção foi validada só offline e
+  ainda não foi testada em execução), validação do overlay de tradução em gameplay,
+  validação do modo `--repack` em gameplay e qualidade/revisão da tradução automática;
+  a tradução do jogo é parcial por limitação estrutural (2.027 strings traduzidas não
+  cabem no slot).

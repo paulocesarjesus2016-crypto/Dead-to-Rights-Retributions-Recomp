@@ -38,6 +38,7 @@ bool g_semiOk = false;
 std::wstring g_status;
 int g_overlayFiles = 0;
 bool g_overlayActive = false;
+int g_overlayPref = -1;
 bool g_maximized = false;
 RECT g_savedRect{};
 
@@ -256,6 +257,68 @@ bool ensureEmbeddedRuntime(const std::wstring& dir, std::wstring* errPath) {
           fad.nFileSizeHigh == 0 && fad.nFileSizeLow == sz)
         continue;
     }
+    if (!writeResourceFile(id, path)) {
+      if (errPath) *errPath = path;
+      return false;
+    }
+  }
+  return true;
+}
+
+bool hasEmbeddedOverlay() {
+  return FindResourceW(g_inst, MAKEINTRESOURCEW(kResOverlayManifest), RT_RCDATA) != nullptr;
+}
+
+static bool resourceEqualsFile(int id, const std::wstring& path) {
+  std::vector<uint8_t> res = loadResourceBytes(id);
+  if (res.empty()) return false;
+  std::string cur;
+  if (!readFileBytes(path, cur)) return false;
+  return cur.size() == res.size() && memcmp(cur.data(), res.data(), res.size()) == 0;
+}
+
+// Extrai o overlay PT-BR embutido para <raiz>\traducao_ptbr\Packages\us.
+// Compara o conteudo: arquivo ausente, antigo ou alterado e regravado com seguranca
+// (.tmp + MoveFileEx); arquivo identico nao e tocado.
+bool ensureEmbeddedOverlay(const std::wstring& overlayDir, std::wstring* errPath) {
+  if (!hasEmbeddedOverlay()) return true;
+  std::vector<uint8_t> raw = loadResourceBytes(kResOverlayManifest);
+  if (raw.empty()) {
+    if (errPath) *errPath = L"manifesto do overlay";
+    return false;
+  }
+  std::wstring sub = overlayDir + L"\\Packages\\us";
+  int rc = SHCreateDirectoryExW(nullptr, sub.c_str(), nullptr);
+  DWORD attr = GetFileAttributesW(sub.c_str());
+  if ((rc != ERROR_SUCCESS && rc != ERROR_ALREADY_EXISTS && rc != ERROR_FILE_EXISTS) ||
+      attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+    if (errPath) *errPath = sub;
+    return false;
+  }
+  std::wstring text = fromUtf8(std::string(raw.begin(), raw.end()));
+  size_t start = 0;
+  while (start < text.size()) {
+    size_t pos = text.find(L'\n', start);
+    std::wstring line = text.substr(start, pos == std::wstring::npos ? std::wstring::npos : pos - start);
+    if (pos == std::wstring::npos) start = text.size();
+    else start = pos + 1;
+    line = trimWs(line);
+    if (line.empty() || line[0] == L'#') continue;
+    size_t bar = line.find(L'|');
+    if (bar == std::wstring::npos) continue;
+    int id = _wtoi(trimWs(line.substr(0, bar)).c_str());
+    std::wstring name = trimWs(line.substr(bar + 1));
+    if (id <= 0 || name.empty() || name == L"." || name == L".." ||
+        name.find_first_of(L"\\/:") != std::wstring::npos) {
+      if (errPath) *errPath = name;
+      return false;
+    }
+    if (!FindResourceW(g_inst, MAKEINTRESOURCEW(id), RT_RCDATA)) {
+      if (errPath) *errPath = name;
+      return false;
+    }
+    std::wstring path = sub + L"\\" + name;
+    if (fileExists(path) && resourceEqualsFile(id, path)) continue;
     if (!writeResourceFile(id, path)) {
       if (errPath) *errPath = path;
       return false;
@@ -789,6 +852,7 @@ void loadIni() {
   g_unlocked.clear();
   g_selectedTrophy = 0;
   g_iniRoot.clear();
+  g_overlayPref = -1;
   std::string bytes;
   if (!readFileBytes(g_iniPath, bytes)) return;
   std::wstring w = fromUtf8(bytes);
@@ -812,6 +876,10 @@ void loadIni() {
             if (k == L"som") g_soundOn = !(v == L"0" || lowerWs(v) == L"false");
             else if (k == L"selecionado") {
               g_selectedTrophy = std::clamp(_wtoi(v.c_str()), 0, 49);
+            } else if (k == L"overlay") {
+              std::wstring lv = lowerWs(v);
+              if (lv == L"0" || lv == L"false") g_overlayPref = 0;
+              else if (lv == L"1" || lv == L"true") g_overlayPref = 1;
             }
           } else if (cur == L"trofeus") {
             if (v == L"1" || lowerWs(v) == L"true") {
@@ -842,6 +910,10 @@ bool saveIni() {
   s += g_soundOn ? L"1" : L"0";
   s += L"\r\nselecionado=";
   s += fmtInt(g_selectedTrophy);
+  if (g_overlayPref == 0 || g_overlayPref == 1) {
+    s += L"\r\noverlay=";
+    s += g_overlayPref == 1 ? L"1" : L"0";
+  }
   s += L"\r\n\r\n[trofeus]\r\n";
   for (int id : g_unlocked) {
     s += fmtInt(id);
@@ -1019,4 +1091,25 @@ void refreshOverlayInfo() {
     return s;
   };
   g_overlayActive = !g_set.overlay.empty() && norm(g_set.overlay) == norm(g_overlayDir);
+}
+
+// Ativacao padrao do overlay: com os .xen presentes e sem o jogador ter desligado
+// no botao (INI [prefs] overlay=0), grava title.game_vfs_overlay = <raiz>\traducao_ptbr.
+void syncOverlayPreference() {
+  refreshOverlayInfo();
+  if (g_overlayFiles == 0) return;
+  if (g_overlayPref == 0) return;
+  auto norm = [](std::wstring s) {
+    for (auto& c : s) {
+      if (c == L'/') c = L'\\';
+      c = (wchar_t)towlower(c);
+    }
+    while (!s.empty() && s.back() == L'\\') s.pop_back();
+    return s;
+  };
+  if (!g_set.overlay.empty() && norm(g_set.overlay) == norm(g_overlayDir)) return;
+  g_set.overlay = g_overlayDir;
+  saveSettings();
+  refreshOverlayInfo();
+  g_status = L"Overlay de tradu\u00e7\u00e3o ativado por padr\u00e3o (title.game_vfs_overlay).";
 }

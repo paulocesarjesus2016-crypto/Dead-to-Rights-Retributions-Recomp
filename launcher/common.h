@@ -33,7 +33,8 @@ enum : int {
   kResBase = 102,
   kResTrophies = 103,
   kResTrophiesTsv = 104,
-  kResRuntimeManifest = 105
+  kResRuntimeManifest = 105,
+  kResOverlayManifest = 106
 };
 
 // Geometria logica (mockup 1344x756)
@@ -179,6 +180,7 @@ extern bool g_semiOk;
 extern std::wstring g_status;
 extern int g_overlayFiles;
 extern bool g_overlayActive;
+extern int g_overlayPref;  // -1 = padrao (liga se houver overlay), 0 = desligado, 1 = ligado
 extern bool g_maximized;
 extern RECT g_savedRect;
 
@@ -198,6 +200,9 @@ std::wstring exePathOfSelf();
 bool hasEmbeddedRuntime();
 std::wstring embeddedRuntimeDir();
 bool ensureEmbeddedRuntime(const std::wstring& dir, std::wstring* errPath = nullptr);
+bool hasEmbeddedOverlay();
+bool ensureEmbeddedOverlay(const std::wstring& overlayDir, std::wstring* errPath = nullptr);
+void syncOverlayPreference();
 
 // TOML (core.cpp)
 struct TomlFile {

@@ -300,10 +300,11 @@ void drawTranslationPage(gd::Graphics& g) {
   bulletLine(g, rx + 20.0f, y + 138.0f, rw - 40.0f,
              L"Conquistas do XEX ficam em ingl\u00eas; aqui aparecem em PT-BR.");
   text(g,
-       L"Os arquivos .xen guardam os textos em blocos zlib quase sem espa\u00e7o livre. A ferramenta "
-       L"tools\\traduzir_ptbr.py traduz s\u00f3 as strings que cabem no espa\u00e7o original "
-       L"(PT-BR \u2264 EN); o restante permanece em ingl\u00eas. A tradu\u00e7\u00e3o do jogo \u00e9, "
-       L"portanto, parcial e n\u00e3o foi testada em execu\u00e7\u00e3o.",
+       L"O launcher traz o overlay embutido e o extrai para traducao_ptbr ao lado do jogo; "
+       L"a ativa\u00e7\u00e3o \u00e9 autom\u00e1tica, salvo se voc\u00ea desligar o bot\u00e3o acima. "
+       L"Os .xen guardam os textos em blocos zlib quase sem espa\u00e7o livre: a ferramenta "
+       L"traduz s\u00f3 as strings que cabem no espa\u00e7o original (PT-BR \u2264 EN) e o restante "
+       L"permanece em ingl\u00eas. Tradu\u00e7\u00e3o parcial, n\u00e3o validada em gameplay.",
        rx + 20.0f, y + 182.0f, rw - 40.0f, 112.0f, 11.5f, pDim, AlLeft, false, true);
 
   y = 482.0f;

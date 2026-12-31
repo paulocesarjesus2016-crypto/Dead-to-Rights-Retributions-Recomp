@@ -395,10 +395,12 @@ bool locateProjectInteractive() {
     if (!root.empty()) {
       applyRootPaths(root);
       prepareEmbeddedRuntimeIfNeeded();
+      ensureEmbeddedOverlay(g_overlayDir, nullptr);
       g_iniRoot = root;
       g_projectFound = true;
       saveIni();
       loadSettings();  // le o TOML e o overlay da pasta encontrada
+      syncOverlayPreference();
       return true;
     }
     MessageBoxW(g_hwnd,
@@ -446,6 +448,10 @@ void launchGame() {
     MessageBeep(MB_ICONWARNING);
     return;
   }
+  // Garante o overlay extraido e ativo no TOML imediatamente antes de iniciar o jogo.
+  ensureEmbeddedOverlay(g_overlayDir, nullptr);
+  refreshOverlayInfo();
+  syncOverlayPreference();
   std::wstring cmd = L"\"" + g_gameExe + L"\" --game_data_root=\"" + dataRoot + L"\"";
   std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
   cmdBuf.push_back(L'\0');
@@ -512,6 +518,8 @@ void doAction(int action) {
       g_set.overlay = g_overlayActive ? std::wstring() : g_overlayDir;
       saveSettings();
       refreshOverlayInfo();
+      g_overlayPref = g_overlayActive ? 1 : 0;
+      saveIni();
       g_status = g_overlayActive ? L"Overlay de tradu\u00e7\u00e3o ativado (title.game_vfs_overlay)."
                                  : L"Overlay de tradu\u00e7\u00e3o desativado.";
       break;
@@ -528,6 +536,8 @@ void doAction(int action) {
       break;
     }
     case A_OpenOverlay: {
+      ensureEmbeddedOverlay(g_overlayDir, nullptr);
+      refreshOverlayInfo();
       std::wstring sub = g_overlayDir + L"\\Packages\\us";
       SHCreateDirectoryExW(nullptr, sub.c_str(), nullptr);
       if (!openWithShell(g_overlayDir)) g_status = L"N\u00e3o consegui abrir traducao_ptbr.";
@@ -822,15 +832,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     }
   }
   applyRootPaths(g_rootDir);
-  // So extrai o runtime embutido quando ha um projeto/jogo identificado.
+  // So extrai o runtime/overlay embutidos quando ha um projeto/jogo identificado.
   bool embeddedOk = !g_projectFound || prepareEmbeddedRuntimeIfNeeded();
+  bool overlayOk = !g_projectFound || ensureEmbeddedOverlay(g_overlayDir, nullptr);
   loadSettings();
+  if (g_projectFound && overlayOk) syncOverlayPreference();
   buildUnlockWav();
   loadAssets();
   if (!g_projectFound) {
     g_status = L"Jogo n\u00e3o encontrado. Use Selecionar jogo para escolher a pasta.";
   } else if (!embeddedOk) {
     g_status = L"Falha ao extrair o jogo embutido.";
+  } else if (!overlayOk) {
+    g_status = L"Falha ao extrair o overlay de tradu\u00e7\u00e3o.";
   } else if (!fileExists(g_gameExe)) {
     g_status = !gameDataRootFor(g_rootDir).empty()
                    ? L"Jogo identificado, mas falta o execut\u00e1vel compilado."
