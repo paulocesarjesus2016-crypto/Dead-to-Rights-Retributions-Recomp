@@ -2,8 +2,9 @@
 
 Recompilação nativa para PC de **Dead to Rights: Retribution** (Xbox 360) feita com
 [ReXGlue](https://github.com/rexglue) 0.15.0, acompanhada de um **launcher nativo em
-Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta de
-**tradução PT-BR** para os textos do jogo.
+Português do Brasil** (Win32 + GDI+, sem Electron/WebView), de uma ferramenta de
+**tradução PT-BR** para os textos do jogo e de **otimização automática de desempenho
+para qualquer PC com opções gráficas até 4K (3840×2160)**.
 
 > Este repositório **não inclui os arquivos do jogo original**. É necessário ter uma
 > cópia legal de Dead to Rights: Retribution (Xbox 360) em `game/` para compilar e jogar.
@@ -40,14 +41,14 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
   tem prioridade sobre o INI.
 - **Runtime embutido**: o `DeadToRightsLauncher.exe` empacota como recursos `RCDATA`
   (IDs 201–222, manifesto `runtime_embed.tsv` no ID 105) o `DeadToRightsRecomp.exe`
-  compilado, as 20 DLLs do SDK ReXGlue/SDL3/Tracy e o `DeadToRightsRecomp.toml` limpo de
-  `config/` (22 arquivos, 83.222.196 bytes). Na primeira execução em uma pasta sem o
-  runtime externo, o launcher extrai tudo para `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`
-  (via arquivo `.tmp` + `MoveFileEx`), sem nunca sobrescrever o TOML do jogador; nas
-  execuções seguintes só regrava o que estiver ausente ou com tamanho diferente. O TOML
-  extraído é o perfil de baixo consumo limpo, já com `user_language = 1`; o overlay de
-  tradução é ativado nele em seguida (veja abaixo). Se
-  `out\build\win-amd64\Release\DeadToRightsRecomp.exe` existir ao lado do jogo, ele é
+  compilado (62.824.960 bytes), as 20 DLLs do SDK ReXGlue/SDL3/Tracy e o
+  `DeadToRightsRecomp.toml` limpo de `config/` (22 arquivos, 83.240.869 bytes). Na
+  primeira execução em uma pasta sem o runtime externo, o launcher extrai tudo para
+  `%LOCALAPPDATA%\DeadToRightsRecomp\runtime` (via arquivo `.tmp` + `MoveFileEx`), sem
+  nunca sobrescrever o TOML do jogador; nas execuções seguintes só regrava o que estiver
+  ausente ou com tamanho diferente. O TOML extraído é o perfil de baixo consumo limpo, já
+  com `user_language = 1`; o overlay de tradução é ativado nele em seguida (veja abaixo).
+  Se `out\build\win-amd64\Release\DeadToRightsRecomp.exe` existir ao lado do jogo, ele é
   usado e nada é extraído.
 - **Overlay de tradução embutido**: o launcher também empacota os 13 `.xen` do overlay
   PT-BR (IDs 301–313, manifesto `overlay_embed.tsv` no ID 106; 789.552 bytes no total).
@@ -57,18 +58,41 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
   primeira execução, deixando o overlay **ativo por padrão**. O botão **Ativar overlay ao
   iniciar o jogo** liga/desliga e persiste a escolha em `DeadToRightsLauncher.ini`
   (`[prefs] overlay=0/1`); com `overlay=0` o launcher não reativa o overlay. Launcher
-  final: **86.613.104 bytes**, SHA-256
-  `ca51a083bf12fb8decad504413aae3f9f06e9a6148207e2a004440e9fafac33f`.
+  final: **86.649.379 bytes**, SHA-256
+  `aaa25a55285e4fb2eacf72bfd08ca59b927bba4efb790e06dde576a0bfa44a76`.
 - **Idioma base do jogo**: o launcher fixa `runtime.kernel.user_language = 1` (English,
   pacote `Packages\us`) no TOML do runtime e migra automaticamente TOMLs antigos com
   `user_language = 9` (ou `0`) ao abrir. O jogo original só traz os pacotes `e/f/it/uk/us`;
   o valor 9 resolve para `Packages\pg`, que não existe, e por isso o overlay PT-BR (que
   vive em `Packages\us`) nunca era lido. Com o valor 1 o jogo monta `us` e lê o overlay
   por cima.
-- **Gráficos**: fullscreen, resolução, driver (D3D12/Vulkan), VSync, limite de FPS,
-  escala de renderização, anisotrópico, MSAA 2x, shaders assíncronos, half-pixel, tearing,
-  botão **Aplicar perfil de baixo consumo**, salvar/recarregar. Tudo é gravado no
-  `DeadToRightsRecomp.toml` ao lado do executável do jogo.
+- **Gráficos e otimização para qualquer PC (até 4K)**:
+  - Resolução de **960×540 até 3840×2160 (4K)**, com Full HD, QHD, HD e qHD, mais
+    **tela cheia** e **tela cheia exclusiva** (`ui.fullscreen_exclusive`). A resolução é
+    gravada em `ui.resolution` e sincronizada com `ui.video_mode_width`,
+    `ui.video_mode_height` e `ui.video_mode_refresh_rate` (60 Hz).
+  - **Escala de resolução interna limitada a 4K**: 1080p com 2× desenha em 3840×2160,
+    720p com 3× desenha em 3840×2160, 1440p e 4K só permitem 1×; a interface mostra a
+    resolução efetiva do jogo e a resolução interna.
+  - Botão **Otimizar para este PC**: detecta hardware com Win32 puro (sem WMI) —
+    núcleos/nome da CPU (`GetNativeSystemInfo` e registro `ProcessorNameString`), RAM
+    (`GlobalMemoryStatusEx`), GPU/VRAM (`DriverDesc` e
+    `HardwareInformation.qwMemorySize` na classe de display do registro, com fallback
+    `EnumDisplayDevicesW`) e resolução máxima do monitor (`EnumDisplaySettingsW`, até 4K).
+    Classifica em quatro perfis: **Desempenho** (720p, sem AA, perfil conservador para
+    integradas/GPUs fracas), **Equilibrado** (até 1080p, anisotrópico 4×), **Qualidade**
+    (até 1440p, anisotrópico 8×) e **Ultra** (até 4K, anisotrópico 16×, para GPUs dedicadas
+    com 6 GB+ de VRAM e pelo menos 8 GB de RAM/4 núcleos lógicos; escala 1×, VSync/60 FPS,
+    shaders assíncronos e half-pixel ligados, MSAA/tearing desligados). A resolução final
+    nunca passa do maior modo suportado pelo monitor.
+  - Na **primeira execução** (quando o TOML ainda não existe), o launcher cria o TOML já com
+    o perfil recomendado para o PC; nas execuções seguintes não regrava nada sem ação do
+    usuário. TOMLs antigos sem `ui.video_mode_*` recebem as chaves novas uma vez,
+    preservando a resolução/qualidade escolhidas.
+  - Também há driver (D3D12/Vulkan), VSync, limite de FPS, anisotrópico, MSAA 2x, shaders
+    assíncronos, half-pixel, tearing, botão **Aplicar perfil de baixo consumo (720p)**,
+    salvar e recarregar. Tudo é gravado no `DeadToRightsRecomp.toml` ao lado do executável
+    do jogo.
 - **Controles**: teclado/mouse, mouse Look, passthrough, sensibilidade, deadzones,
   vibração e restauração dos padrões.
 - **Troféus**: as **50 conquistas reais** (1000 G) extraídas do XEX (`metadata/`), com
@@ -90,17 +114,27 @@ Português do Brasil** (Win32 + GDI+, sem Electron/WebView) e de uma ferramenta 
 - Recompilação estática com ReXGlue 0.15.0; código gerado em `generated/default`
   (fora do git, regenerável com `rexglue codegen`).
 - **Overlay de gráficos no jogo** (tecla **F10**, `src/GraphicsOverlay.cpp`): edita as
-  configurações do SDK pelo próprio registro de settings.
+  configurações do SDK pelo próprio registro de settings. Inclui **perfis rápidos**
+  (Desempenho 720p, Equilibrado 1080p, Qualidade 1440p e Ultra 4K/2160p), resolução da
+  janela/modo de vídeo até **3840×2160 (4K)** sincronizada com `ui.video_mode_width/height`,
+  sliders de modo de vídeo até 3840×2160, taxa de atualização até 240 Hz e escala de
+  resolução interna limitada a 4K (1080p 2× e 720p 3× chegam a 3840×2160; 1440p/4K ficam
+  em 1×). Alterar a resolução rebaixa automaticamente uma escala que passaria de 4K.
 - **Sem exigência de AVX/AVX2/AVX-512**: `CMakeLists.txt` aplica
   `-mno-avx -mno-avx2 -mno-avx512f` aos alvos `DeadToRightsRecomp`,
   `DeadToRightsRecomp_common` e `DeadToRightsRecomp_recompiled` (piso SSE4.1).
-  - Auditoria do executável gerado com `llvm-objdump`: **13.390.901 instruções
-    inspecionadas, 0 instruções VEX**, 0 usos de `ymm`/`zmm`.
+  - Auditoria do executável gerado (build 4K, 62.824.960 bytes) com `llvm-objdump`:
+    **13.394.294 instruções inspecionadas, 0 instruções VEX**, 0 usos de `ymm`/`zmm`.
   - As DLLs do SDK ReXGlue usam AVX apenas depois de checar a CPU via CPUID.
-- **Perfil de baixo consumo** em `config/DeadToRightsRecomp.toml`: fullscreen, modo de
-  vídeo padrão 1280×720 a 60 Hz (`resolution = ""`), VSync, limite de 60 FPS, escala 1×1,
-  sem anisotropia/MSAA/shaders assíncronos/tearing, teclado/mouse desligado e
-  `user_language = 1` (English, pacote `us`, base do overlay PT-BR).
+- **Perfil de baixo consumo** em `config/DeadToRightsRecomp.toml` (1.957 bytes, SHA-256
+  `febf32c40c73e5cf5189b3ee3b32093cc8c0b3924f998c9f136a0fffce631039`): fullscreen,
+  `fullscreen_exclusive = false`, `resolution = "1280x720"`,
+  `video_mode_width = 1280`, `video_mode_height = 720`, `video_mode_refresh_rate = 60.0`,
+  VSync, limite de 60 FPS, escala 1×1, anisotrópico 0, sem MSAA/shaders
+  assíncronos/half-pixel/tearing, teclado/mouse desligado e `user_language = 1`
+  (English, pacote `us`, base do overlay PT-BR). Esse arquivo é o modelo limpo embutido
+  no launcher (ID 202); na primeira execução o launcher aplica o perfil recomendado para o
+  hardware da máquina.
 
 ### Tradução PT-BR
 
@@ -324,19 +358,28 @@ runtime externo e sem runtime embutido (build de desenvolvimento feito sem a pas
 Falha de escrita no cache mostra `Falha ao extrair o jogo embutido.`; falha ao extrair o
 overlay mostra `Falha ao extrair o overlay de tradução.`.
 
-**Pasta portátil com os assets:** `Desktop\Nova pasta` tem o launcher autocontido, a
-pasta `Dead to Rights Retribution\` com os arquivos originais (`Default.xex`) e o overlay
+**Pasta portátil com os assets:** `Desktop\Nova pasta` tem o launcher autocontido
+(final, **86.649.379 bytes**, SHA-256
+`aaa25a55285e4fb2eacf72bfd08ca59b927bba4efb790e06dde576a0bfa44a76`), a pasta
+`Dead to Rights Retribution\` com os arquivos originais (`Default.xex`) e o overlay
 extraído em `traducao_ptbr\`. O launcher identifica a pasta local (`Pronto para jogar •
-<pasta>`), extrai o runtime embutido para `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`,
-grava `root_dir=Desktop\Nova pasta` no INI, extrai o overlay para a pasta local e grava
-`game_vfs_overlay = "<Desktop\Nova pasta>\traducao_ptbr"` no TOML do runtime. O runtime
-extraído é idêntico byte a byte ao de `out\build\win-amd64\Release` (TOML limpo de
-`config/`, já com `user_language = 1`); o TOML do jogador depois recebe só o caminho do
-overlay, e TOMLs antigos com `user_language = 9` são migrados para 1 na abertura.
+<pasta>`), atualiza o runtime embutido em `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`
+(22 arquivos, `DeadToRightsRecomp.exe` novo idêntico ao de `out\build\win-amd64\Release`,
+SHA-256 `b14a0a62d832e005106ed75cf745c8c80cf5caf61f6fc9118de5912e582192fb`), grava
+`root_dir=Desktop\Nova pasta` no INI, extrai o overlay para a pasta local e grava
+`game_vfs_overlay = "<Desktop\Nova pasta>\traducao_ptbr"` no TOML do runtime. O TOML
+existente do jogador foi migrado para receber `fullscreen_exclusive = false`,
+`video_mode_width = 1600`, `video_mode_height = 900` e `video_mode_refresh_rate = 60.0`
+sem trocar o perfil de qualidade escolhido (`resolution = "1600x900"`,
+`anisotropic_override = 0`), mantendo `user_language = 1`; para aplicar o perfil
+recomendado para esta máquina, basta clicar em **Otimizar para este PC** na aba
+**Gráficos**. TOMLs antigos com `user_language = 9` continuam sendo migrados para 1 na
+abertura.
 
 ## Estado verificado
 
-- **Verificado**: build do launcher e do jogo (EXIT=0); testes funcionais do launcher por
+- **Histórico de versões anteriores (superado pelo build 4K de 31/12/2026):** build do
+  launcher e do jogo (EXIT=0); testes funcionais do launcher por
   mensagens de janela (`PostMessage`) em versões anteriores — abas, alternância de
   gráficos/controles, gravação do TOML, perfil de baixo consumo, troféus
   (desbloquear/bloquear/todos/zerar, som, persistência INI), toggle de overlay
@@ -355,7 +398,8 @@ overlay, e TOMLs antigos com `user_language = 9` são migrados para 1 na abertur
   inicialização do jogo (31/12/2026, antes da correção): sem overlay renderiza a logo
   Namco; overlay vazio e cópias idênticas dos 13 `.xen` renderizam; overlay antigo com
   `w_main_world.xen` modificado deixa tela preta; os 12 stringtables chegam à logo Namco.
-  Auditoria AVX do executável do jogo: 13.390.901 instruções, 0 instruções VEX.
+  Auditoria AVX do build anterior: 13.390.901 instruções, 0 instruções VEX (a auditoria
+  do build 4K atual está na seção seguinte).
 - **Correção do alinhamento (31/12/2026):** os 25 `.xen` com stream (os 2 stubs não têm
   stream) reconstruídos sem mudanças com o novo `rebuild_xen` ficaram byte a byte
   idênticos aos originais. O overlay estrito regenerado (13 arquivos, 1.782 ocorrências
@@ -403,18 +447,68 @@ overlay, e TOMLs antigos com `user_language = 9` são migrados para 1 na abertur
   seqüencial/deduplicado, cauda de zeros e somas do relatório conferidas; `w_main_world.xen`
   com stream 2 realinhado (572.432 bytes, stream 2 em `0x6A4A0`, múltiplo de 16). Revisão manual do cache e
   de `PT_MANUAIS` (508 overrides): termos/gênero/tags/títulos de fases corrigidos, 0 chaves
-  sem tradução. Launcher reconstruído (EXIT=0) com o overlay novo: **86.613.104 bytes**,
-  SHA-256 `ca51a083bf12fb8decad504413aae3f9f06e9a6148207e2a004440e9fafac33f`, TOML embutido
-  com `user_language = 1`, 13 recursos `RCDATA` 301–313 idênticos ao overlay do repositório;
-  `test_lang_fix.py` e `test_overlay_launcher.py` passaram (`TODOS_OK`, `jogo_aberto=False`)
-  em pasta temporária e no repositório; launcher e 13 `.xen` do overlay copiados para
-  `Desktop\Nova pasta` (SHA-256 e conteúdo conferidos byte a byte).
+  sem tradução. Launcher reconstruído na época (EXIT=0) com o overlay total: 86.613.104
+  bytes, TOML embutido com `user_language = 1`, 13 recursos `RCDATA` 301–313 idênticos ao
+  overlay do repositório; `test_lang_fix.py` e `test_overlay_launcher.py` passaram
+  (`TODOS_OK`, `jogo_aberto=False`) em pasta temporária e no repositório (build histórico,
+  hoje substituído pelo build 4K abaixo).
+- **Otimização para qualquer PC e opções até 4K (31/12/2026, sem abrir o jogo):**
+  - Build do jogo (`cmake --build out\build\win-amd64 --config Release`, EXIT=0) com o
+    overlay atualizado: `out\build\win-amd64\Release\DeadToRightsRecomp.exe` com
+    **62.824.960 bytes**, SHA-256
+    `b14a0a62d832e005106ed75cf745c8c80cf5caf61f6fc9118de5912e582192fb`. Auditoria AVX
+    refeita com `llvm-objdump`: **13.394.294 instruções inspecionadas, 0 instruções VEX**,
+    0 usos de `ymm`/`zmm`.
+  - Build do launcher (EXIT=0): **86.649.379 bytes**, SHA-256
+    `aaa25a55285e4fb2eacf72bfd08ca59b927bba4efb790e06dde576a0bfa44a76`. Conferência
+    byte a byte dos 22 recursos de runtime (201–222, total 83.240.869 bytes; TOML ID 202
+    igual a `config/DeadToRightsRecomp.toml`) e dos 13 `.xen` de overlay (301–313,
+    789.552 bytes) contra as fontes: todos iguais.
+  - `test_graphics_4k.py` (**TODOS_OK**, `jogo_aberto=False`): em pasta temporária
+    nova, a primeira execução aplicou o perfil recomendado (neste PC: RTX 3060 12 GB,
+    Ryzen 7 5700G, 32 GB RAM e monitor 1600×900 → **Ultra/1600×900**, anisotrópico 16×,
+    shaders assíncronos e half-pixel ligados, 60 FPS/VSync, escala 1×) e manteve
+    `user_language = 1` e overlay ativo; o ciclo de resolução passou por 1920×1080,
+    2560×1440 e **3840×2160 (4K)** sincronizando `ui.resolution` e `ui.video_mode_*`; a
+    escala em 4K ficou travada em 1×; 1080p com 2× foi aceito e limitado a 2× (3840×2160);
+    1440p forçou escala 1×; o toggle de tela cheia exclusiva gravou `true`/`false`;
+    **Aplicar perfil de baixo consumo** gravou 1280×720, anisotrópico 0, shaders
+    assíncronos/half-pixel desligados e escala 1×; **Otimizar para este PC** reproduziu o
+    perfil recomendado; salvar/recarregar preservou overlay e `user_language`; a segunda
+    execução não regravou o TOML (mtime igual).
+  - `test_toml_migration.py` (**TODOS_OK**, `jogo_aberto=False`): TOML antigo sem
+    `ui.video_mode_*`/`fullscreen_exclusive` recebeu as chaves novas preservando
+    `resolution = "1600x900"`, anisotrópico 0, 60 FPS e `user_language = 1`, com overlay
+    ativo e 22 arquivos de runtime; a segunda execução não regravou o TOML.
+  - `test_lang_fix.py` (**TODOS_OK**, `jogo_aberto=False`): 13 recursos 301–313 idênticos
+    ao overlay, TOML embutido com `user_language = 1`, migração de `user_language = 9`
+    para 1, overlay ativo, e `overlay=0` no INI ainda normaliza o idioma sem religar o
+    overlay.
+  - `test_overlay_launcher.py` (**TODOS_OK**, `jogo_aberto=False`): extração do runtime
+    (22 arquivos) e overlay (13 iguais), segunda execução sem regravar overlay/TOML,
+    toggle do overlay desliga/religa persistindo INI/TOML, estado desligado sobrevive a
+    reinício, repositório usa runtime externo e overlay local íntegro.
+  - Launcher final copiado para `launcher\build\` e `Desktop\Nova pasta` (mesmo SHA-256),
+    overlay de `Desktop\Nova pasta` conferido byte a byte; o launcher do Desktop foi
+    aberto uma vez sem clicar em **JOGAR** (`jogo_aberto=False`): o runtime real em
+    `%LOCALAPPDATA%\DeadToRightsRecomp\runtime` ficou com 22 arquivos e o
+    `DeadToRightsRecomp.exe` novo (mesmo SHA-256), e o TOML existente foi migrado para
+    `resolution = "1600x900"`, `video_mode_width = 1600`, `video_mode_height = 900`,
+    `video_mode_refresh_rate = 60.0`, `fullscreen_exclusive = false`, mantendo o perfil
+    antigo (`anisotropic_override = 0`) e `user_language = 1`.
+  - Overlay in-game atualizado em `src/GraphicsOverlay.cpp`: botões de perfil
+    720p/1080p/1440p/4K, combo de resolução até 3840×2160, sliders de modo de vídeo até
+    4K, sincronização de `ui.resolution` e limite automático de escala a 4K — compilado
+    com sucesso (EXIT=0); a interação visual do overlay F10 em jogo não foi testada aqui.
 - **Não verificado**: clique físico com mouse real (a sessão estava em outro app
   fullscreen; os testes usaram mensagens equivalentes), inicialização do jogo a partir do
   runtime extraído em `%LOCALAPPDATA%\DeadToRightsRecomp\runtime`, **boot em jogo com
   `user_language = 1` e com o overlay total** (pool realocado e `uncomp1` expandido) — o
   usuário testou o boot com o overlay alinhado e `user_language = 9`, que chegou ao menu em
   inglês; depois corrigiu o idioma para 1, mas a ordem vigente aqui é não abrir o jogo —,
-  validação em gameplay do modo total e do `--repack`, e revisão contínua de eventuais
-  textos de diálogo que só aparecem no decorrer do jogo. A dublagem/áudio permanece em
-  inglês porque o jogo não traz pacote de áudio PT-BR.
+  validação em gameplay do modo total e do `--repack`, **validação em jogo das resoluções
+  até 4K, dos perfis rápidos do overlay F10, da escala interna limitada a 4K e do perfil
+  aplicado por Otimizar para este PC** (a detecção de hardware, os presets e o TOML foram
+  testados offline; a saída real em vídeo depende do teste do usuário), e revisão contínua
+  de eventuais textos de diálogo que só aparecem no decorrer do jogo. A dublagem/áudio
+  permanece em inglês porque o jogo não traz pacote de áudio PT-BR.

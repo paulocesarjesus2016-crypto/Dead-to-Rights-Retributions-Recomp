@@ -27,6 +27,16 @@ std::wstring parentDirOf(const std::wstring& path) {
   return p == std::wstring::npos ? std::wstring() : path.substr(0, p);
 }
 
+// TOML antigo (anterior ao suporte a video_mode/fullscreen_exclusive): recebe as chaves novas
+// uma unica vez, preservando resolucao e qualidade escolhidas pelo jogador.
+bool tomlNeedsGraphicsMigration(const std::wstring& path) {
+  if (!fileExists(path)) return false;
+  TomlFile tf;
+  if (!tf.load(path)) return false;
+  return tf.findValueLine(L"ui", L"video_mode_width") < 0 ||
+         tf.findValueLine(L"ui", L"video_mode_height") < 0;
+}
+
 // Dados originais do jogo: aceita <raiz>\game\Default.xex (layout do projeto),
 // Default.xex na propria raiz ou uma subpasta imediata com Default.xex
 // (ex.: <raiz>\Dead to Rights Retribution\Default.xex).
@@ -475,6 +485,9 @@ void doAction(int action) {
     case A_ApplyLow:
       applyLowProfile();
       break;
+    case A_OptimizePC:
+      applyRecommendedProfile();
+      break;
     case A_Save:
       saveSettings();
       break;
@@ -833,8 +846,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     }
   }
   applyRootPaths(g_rootDir);
+  bool freshToml = g_projectFound && !fileExists(g_tomlPath);
+  bool migrateToml = g_projectFound && !freshToml && tomlNeedsGraphicsMigration(g_tomlPath);
   // So extrai o runtime/overlay embutidos quando ha um projeto/jogo identificado.
   bool embeddedOk = !g_projectFound || prepareEmbeddedRuntimeIfNeeded();
+  if (freshToml && fileExists(g_tomlPath)) {
+    // Primeira execucao: aplica o perfil recomendado para o hardware deste PC.
+    loadSettings();
+    applyRecommendedProfile();
+  } else if (migrateToml && fileExists(g_tomlPath)) {
+    // Atualizacao: acrescenta ui.video_mode_*/fullscreen_exclusive sem trocar o perfil atual.
+    loadSettings();
+    saveSettings();
+  }
   bool overlayOk = !g_projectFound || ensureEmbeddedOverlay(g_overlayDir, nullptr);
   loadSettings();
   if (g_projectFound && overlayOk) syncOverlayPreference();

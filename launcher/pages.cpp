@@ -80,28 +80,42 @@ void bulletLine(gd::Graphics& g, float x, float y, float w, const std::wstring& 
 // -------------------------------------------------------------------------------------------------
 void drawGraphicsPage(gd::Graphics& g) {
   drawHeader(g, L"Gr\u00e1ficos",
-             L"Ajustes de v\u00eddeo e renderiza\u00e7\u00e3o gravados em DeadToRightsRecomp.toml");
+             L"V\u00eddeo at\u00e9 4K, qualidade e otimiza\u00e7\u00e3o autom\u00e1tica gravados em "
+             L"DeadToRightsRecomp.toml");
   const float lx = 316.0f, lw = 450.0f, rx = 786.0f, rw = 457.0f;
 
   float y = 172.0f;
-  drawCard(g, lx, y, lw, 174.0f, L"Tela");
+  drawCard(g, lx, y, lw, 214.0f, L"Tela e resolu\u00e7\u00e3o (at\u00e9 4K)");
   toggleRow(g, lx + 12.0f, y + 42.0f, lw - 24.0f, L"Tela cheia (ui.fullscreen)", S_Fullscreen);
-  cycleRow(g, lx + 12.0f, y + 82.0f, lw - 24.0f, L"Resolu\u00e7\u00e3o", S_Resolution);
-  cycleRow(g, lx + 12.0f, y + 122.0f, lw - 24.0f, L"Propor\u00e7\u00e3o", S_Aspect);
+  toggleRow(g, lx + 12.0f, y + 82.0f, lw - 24.0f, L"Tela cheia exclusiva", S_Exclusive);
+  cycleRow(g, lx + 12.0f, y + 122.0f, lw - 24.0f, L"Resolu\u00e7\u00e3o", S_Resolution);
+  cycleRow(g, lx + 12.0f, y + 162.0f, lw - 24.0f, L"Propor\u00e7\u00e3o", S_Aspect);
 
-  y = 356.0f;
+  y = 398.0f;
   drawCard(g, lx, y, lw, 214.0f, L"Renderiza\u00e7\u00e3o");
   cycleRow(g, lx + 12.0f, y + 42.0f, lw - 24.0f, L"Driver gr\u00e1fico", S_Driver);
   toggleRow(g, lx + 12.0f, y + 82.0f, lw - 24.0f, L"VSync (gpu.vsync)", S_VSync);
   cycleRow(g, lx + 12.0f, y + 122.0f, lw - 24.0f, L"Limite de quadros", S_Fps);
   cycleRow(g, lx + 12.0f, y + 162.0f, lw - 24.0f, L"Escala de resolu\u00e7\u00e3o", S_Scale);
 
-  y = 580.0f;
-  drawCard(g, lx, y, lw, 64.0f, L"");
+  int cw = 0, ch = 0;
+  currentResolution(cw, ch);
+  int sc = std::clamp(g_set.res_scale_x, 1, maxScaleFor(cw, ch));
+  int iw = cw * sc, ih = ch * sc;
+  std::wstring resLine = L"Resolu\u00e7\u00e3o do jogo: " + fmtInt(cw) + L"x" + fmtInt(ch) + L" a " +
+                         fmtDouble(g_set.video_hz, 0) + L" Hz";
+  std::wstring intLine = L"Desenho interno: " + fmtInt(iw) + L"x" + fmtInt(ih) + L" (" +
+                         fmtInt(sc) + L"x)";
+  if (iw == 3840 && ih == 2160) intLine += L" \u2014 4K";
+  y = 624.0f;
+  drawCard(g, lx, y, lw, 92.0f, L"");
+  text(g, resLine, lx + 18.0f, y + 8.0f, lw - 36.0f, 20.0f, 12.5f, pText, AlLeft, true, false, true);
+  text(g, intLine, lx + 18.0f, y + 29.0f, lw - 36.0f, 20.0f, 12.5f, pSoft, AlLeft, false, false,
+       true);
   text(g,
-       L"O perfil de baixo consumo limita a 60 fps, mant\u00e9m VSync e escala 1x, desliga MSAA, "
-       L"compila\u00e7\u00e3o ass\u00edncrona e tearing.",
-       lx + 20.0f, y + 8.0f, lw - 40.0f, 48.0f, 11.5f, pDim, AlLeft, false, true);
+       L"A escala multiplica a resolu\u00e7\u00e3o de desenho, limitada a 4K: 1080p 2x = 4K, "
+       L"720p 3x = 4K.",
+       lx + 18.0f, y + 52.0f, lw - 36.0f, 34.0f, 10.5f, pDim, AlLeft, false, true);
 
   y = 172.0f;
   drawCard(g, rx, y, rw, 254.0f, L"Qualidade e efeitos");
@@ -111,14 +125,20 @@ void drawGraphicsPage(gd::Graphics& g) {
   toggleRow(g, rx + 12.0f, y + 162.0f, rw - 24.0f, L"Half-pixel offset", S_HalfPixel);
   toggleRow(g, rx + 12.0f, y + 202.0f, rw - 24.0f, L"Permitir tearing (D3D12)", S_Tearing);
 
-  y = 436.0f;
-  drawCard(g, rx, y, rw, 208.0f, L"A\u00e7\u00f5es");
-  drawButton(g, rx + 14.0f, y + 46.0f, rw - 28.0f, 38.0f, L"Aplicar perfil de baixo consumo",
-             BtnPrimary, A_ApplyLow);
-  drawButton(g, rx + 14.0f, y + 94.0f, 209.0f, 36.0f, L"Recarregar do TOML", BtnSecondary, A_Reload);
-  drawButton(g, rx + 233.0f, y + 94.0f, 210.0f, 36.0f, L"Salvar agora", BtnSecondary, A_Save);
-  text(g, L"Altera\u00e7\u00f5es s\u00e3o gravadas na hora no TOML. Reinicie o jogo para aplicar.", rx + 18.0f,
-       y + 140.0f, rw - 36.0f, 48.0f, 11.5f, pDim, AlLeft, false, true);
+  y = 438.0f;
+  drawCard(g, rx, y, rw, 278.0f, L"Otimiza\u00e7\u00e3o para qualquer PC");
+  text(g, hardwareSummary(), rx + 18.0f, y + 38.0f, rw - 36.0f, 36.0f, 10.5f, pDim, AlLeft, false,
+       true);
+  drawButton(g, rx + 14.0f, y + 78.0f, rw - 28.0f, 38.0f, L"Otimizar para este PC", BtnPrimary,
+             A_OptimizePC);
+  drawButton(g, rx + 14.0f, y + 124.0f, rw - 28.0f, 36.0f,
+             L"Aplicar perfil de baixo consumo (720p)", BtnSecondary, A_ApplyLow);
+  drawButton(g, rx + 14.0f, y + 170.0f, 209.0f, 34.0f, L"Recarregar do TOML", BtnSecondary, A_Reload);
+  drawButton(g, rx + 233.0f, y + 170.0f, 210.0f, 34.0f, L"Salvar agora", BtnSecondary, A_Save);
+  text(g,
+       L"Recomendado para este PC: " + recommendedPresetSummary() +
+           L". As mudan\u00e7as s\u00e3o gravadas na hora no TOML; reinicie o jogo para aplicar.",
+       rx + 18.0f, y + 212.0f, rw - 36.0f, 58.0f, 11.0f, pSoft, AlLeft, false, true);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -298,16 +318,16 @@ void drawTranslationPage(gd::Graphics& g) {
   bulletLine(g, rx + 20.0f, y + 74.0f, rw - 40.0f, L"50 trof\u00e9us: nomes e descri\u00e7\u00f5es em PT-BR.");
   bulletLine(g, rx + 20.0f, y + 106.0f, rw - 40.0f,
              g_overlayFiles > 0
-                 ? fmtInt(g_overlayFiles) + L" arquivo(s) .xen no overlay: tradu\u00e7\u00e3o parcial do jogo."
+                 ? fmtInt(g_overlayFiles) + L" arquivo(s) .xen no overlay: textos do jogo em PT-BR."
                  : L"Textos do jogo: overlay ainda n\u00e3o gerado.");
   bulletLine(g, rx + 20.0f, y + 138.0f, rw - 40.0f,
              L"Conquistas do XEX ficam em ingl\u00eas; aqui aparecem em PT-BR.");
   text(g,
        L"O overlay embutido \u00e9 extra\u00eddo para traducao_ptbr e ativado no TOML; ele s\u00f3 "
-       L"\u00e9 lido com user_language = 1 (pacote us). O modo in-place traduz o que cabe no slot "
-       L"original; o menu principal e alguns bot\u00f5es usam tradu\u00e7\u00f5es curtas manuais "
-       L"(PT_MANUAIS). Textos longos sem espa\u00e7o ficam em ingl\u00eas. Parcial, n\u00e3o "
-       L"validada em gameplay.",
+       L"\u00e9 lido com user_language = 1 (pacote us). O modo total realoca os textos traduzidos "
+       L"(menus, HUD, objetivos, tutoriais e legendas) para um novo pool UTF-16BE. A dublagem e o "
+       L"\u00e1udio continuam em ingl\u00eas. Tradu\u00e7\u00e3o revisada, ainda n\u00e3o validada "
+       L"em gameplay.",
        rx + 20.0f, y + 182.0f, rw - 40.0f, 112.0f, 11.5f, pDim, AlLeft, false, true);
 
   y = 482.0f;

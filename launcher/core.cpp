@@ -545,14 +545,306 @@ std::wstring TomlFile::getString(const std::wstring& section, const std::wstring
 // -------------------------------------------------------------------------------------------------
 // Configuracoes
 // -------------------------------------------------------------------------------------------------
-static const std::vector<std::wstring> kResOpts = {L"",          L"1280x720",   L"1366x768", L"1600x900",
-                                                   L"1920x1080", L"2560x1440",  L"3840x2160"};
+static const std::vector<std::wstring> kResOpts = {L"960x540",  L"1280x720",  L"1366x768",
+                                                   L"1600x900", L"1920x1080", L"2560x1440",
+                                                   L"3840x2160"};
 static const std::vector<std::wstring> kAspectOpts = {L"16:9", L"16:10", L"21:9", L"32:9",
                                                       L"4:3",  L"5:4",   L"3:2",  L"stretch"};
 static const std::vector<std::wstring> kDriverOpts = {L"any", L"d3d12", L"vulkan", L"null"};
 static const std::vector<int> kFpsOpts = {0, 30, 60, 75, 90, 120, 144, 165, 240, 360};
-static const std::vector<int> kScaleOpts = {1, 2, 3, 4};
 static const std::vector<int> kAnisoOpts = {-1, 0, 1, 2, 3, 4, 5};
+
+// -------------------------------------------------------------------------------------------------
+// Resolucao (ate 4K) e limite de escala interna (nunca passa de 3840x2160)
+// -------------------------------------------------------------------------------------------------
+static bool parseWxH(const std::wstring& s, int& w, int& h) {
+  std::wstring t = lowerWs(trimWs(s));
+  size_t x = t.find(L'x');
+  if (x == std::wstring::npos || x == 0 || x + 1 >= t.size()) return false;
+  wchar_t* endA = nullptr;
+  wchar_t* endB = nullptr;
+  long a = wcstol(t.substr(0, x).c_str(), &endA, 10);
+  long b = wcstol(t.substr(x + 1).c_str(), &endB, 10);
+  if (!endA || *endA != 0 || !endB || *endB != 0) return false;
+  if (a < 640 || b < 480 || a > 4095 || b > 4095) return false;
+  w = (int)a;
+  h = (int)b;
+  return true;
+}
+
+void currentResolution(int& w, int& h) {
+  if (!trimWs(g_set.resolution).empty() && parseWxH(g_set.resolution, w, h)) return;
+  w = std::clamp(g_set.video_w, 640, 4095);
+  h = std::clamp(g_set.video_h, 480, 4095);
+}
+
+int maxScaleFor(int w, int h) {
+  if (w <= 0 || h <= 0) return 1;
+  int m = std::min(3840 / w, 2160 / h);
+  return std::clamp(m, 1, 4);
+}
+
+void setResolution(int w, int h) {
+  w = std::clamp(w, 640, 4095);
+  h = std::clamp(h, 480, 4095);
+  g_set.resolution = fmtInt(w) + L"x" + fmtInt(h);
+  g_set.video_w = w;
+  g_set.video_h = h;
+  int ms = maxScaleFor(w, h);
+  g_set.res_scale_x = std::clamp(g_set.res_scale_x, 1, ms);
+  g_set.res_scale_y = g_set.res_scale_x;
+}
+
+// -------------------------------------------------------------------------------------------------
+// Deteccao de hardware (Win32 puro, sem WMI): CPU, RAM, GPU/VRAM e modos da tela
+// -------------------------------------------------------------------------------------------------
+static HardwareInfo g_hw;
+static bool g_hwReady = false;
+
+static std::wstring regString(HKEY root, const wchar_t* sub, const wchar_t* name) {
+  wchar_t buf[512] = {};
+  DWORD sz = sizeof(buf);
+  DWORD type = 0;
+  if (RegGetValueW(root, sub, name, RRF_RT_REG_SZ, &type, buf, &sz) == ERROR_SUCCESS) {
+    buf[511] = 0;
+    return trimWs(buf);
+  }
+  return L"";
+}
+
+static bool nameHas(const std::wstring& lower, const wchar_t* key) {
+  return lower.find(key) != std::wstring::npos;
+}
+
+void refreshHardwareInfo() {
+  HardwareInfo hw;
+  SYSTEM_INFO si{};
+  GetNativeSystemInfo(&si);
+  hw.cpuCores = (int)si.dwNumberOfProcessors;
+  hw.cpuName = regString(HKEY_LOCAL_MACHINE,
+                         L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                         L"ProcessorNameString");
+  MEMORYSTATUSEX ms{};
+  ms.dwLength = sizeof(ms);
+  if (GlobalMemoryStatusEx(&ms)) hw.ramMB = ms.ullTotalPhys / (1024ull * 1024ull);
+
+  // Adaptadores de video da classe Display no registro; prefere o de maior VRAM dedicada.
+  const wchar_t* kDisplayClass =
+      L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+  HKEY hClass = nullptr;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kDisplayClass, 0, KEY_READ, &hClass) == ERROR_SUCCESS) {
+    for (DWORD idx = 0; idx < 16; ++idx) {
+      wchar_t sub[24];
+      swprintf(sub, 24, L"%04u", idx);
+      HKEY hSub = nullptr;
+      if (RegOpenKeyExW(hClass, sub, 0, KEY_READ, &hSub) != ERROR_SUCCESS) continue;
+      std::wstring desc;
+      wchar_t buf[512] = {};
+      DWORD sz = sizeof(buf);
+      DWORD type = 0;
+      if (RegQueryValueExW(hSub, L"DriverDesc", nullptr, &type, (LPBYTE)buf, &sz) == ERROR_SUCCESS &&
+          type == REG_SZ) {
+        buf[511] = 0;
+        desc = trimWs(buf);
+      }
+      unsigned long long vram = 0;
+      sz = 0;
+      if (RegQueryValueExW(hSub, L"HardwareInformation.qwMemorySize", nullptr, &type, nullptr,
+                           &sz) == ERROR_SUCCESS &&
+          (type == REG_QWORD || type == REG_BINARY) && sz >= 4 && sz <= 8) {
+        uint8_t raw[8] = {};
+        DWORD got = sz;
+        if (RegQueryValueExW(hSub, L"HardwareInformation.qwMemorySize", nullptr, &type, raw,
+                             &got) == ERROR_SUCCESS) {
+          for (DWORD b = 0; b < got && b < 8; ++b) vram |= (unsigned long long)raw[b] << (8 * b);
+        }
+      }
+      RegCloseKey(hSub);
+      if (desc.empty()) continue;
+      std::wstring low = lowerWs(desc);
+      if (nameHas(low, L"microsoft basic") || nameHas(low, L"remote display") ||
+          nameHas(low, L"virtual") || nameHas(low, L"mirror"))
+        continue;
+      bool curIntegrated = (nameHas(low, L"intel") && !nameHas(low, L"arc")) ||
+                           nameHas(low, L"uhd graphics") || nameHas(low, L"hd graphics") ||
+                           nameHas(low, L"iris") || nameHas(low, L"radeon(tm) graphics") ||
+                           nameHas(low, L"radeon graphics") || nameHas(low, L"vega");
+      if (nameHas(low, L"geforce") || nameHas(low, L"rtx") || nameHas(low, L"gtx") ||
+          nameHas(low, L"radeon rx") || nameHas(low, L"radeon pro") || nameHas(low, L"arc"))
+        curIntegrated = false;
+      unsigned long long curVramMB = vram / (1024ull * 1024ull);
+      unsigned long long bestScore = hw.gpuName.empty() || hw.gpuIntegrated ? 0 : hw.vramMB;
+      unsigned long long curScore = curIntegrated ? 0 : curVramMB;
+      if (hw.gpuName.empty() || curScore > bestScore ||
+          (hw.gpuIntegrated && !curIntegrated)) {
+        hw.gpuName = desc;
+        hw.vramMB = curVramMB;
+        hw.gpuIntegrated = curIntegrated;
+      }
+    }
+    RegCloseKey(hClass);
+  }
+  if (hw.gpuName.empty()) {
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof(dd);
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+      if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) &&
+          !(dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER)) {
+        hw.gpuName = trimWs(dd.DeviceString);
+        break;
+      }
+    }
+  }
+
+  DEVMODEW dm{};
+  dm.dmSize = sizeof(dm);
+  if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm)) {
+    hw.screenW = (int)dm.dmPelsWidth;
+    hw.screenH = (int)dm.dmPelsHeight;
+    hw.screenHz = (int)dm.dmDisplayFrequency;
+    if (hw.screenHz < 24) hw.screenHz = 60;
+  }
+  if (hw.screenW <= 0 || hw.screenH <= 0) {
+    hw.screenW = GetSystemMetrics(SM_CXSCREEN);
+    hw.screenH = GetSystemMetrics(SM_CYSCREEN);
+    hw.screenHz = 60;
+  }
+  hw.maxW = hw.screenW;
+  hw.maxH = hw.screenH;
+  for (DWORD i = 0; i < 4096; ++i) {
+    DEVMODEW m{};
+    m.dmSize = sizeof(m);
+    if (!EnumDisplaySettingsW(nullptr, i, &m)) break;
+    int w = (int)m.dmPelsWidth, h = (int)m.dmPelsHeight;
+    if (w < 640 || h < 480 || w > 3840 || h > 2160) continue;
+    if ((long long)w * h > (long long)hw.maxW * hw.maxH) {
+      hw.maxW = w;
+      hw.maxH = h;
+    }
+  }
+  hw.maxW = std::clamp(hw.maxW, 640, 3840);
+  hw.maxH = std::clamp(hw.maxH, 480, 2160);
+  g_hw = hw;
+  g_hwReady = true;
+}
+
+const HardwareInfo& hardwareInfo() {
+  if (!g_hwReady) refreshHardwareInfo();
+  return g_hw;
+}
+
+std::wstring hardwareSummary() {
+  const HardwareInfo& hw = hardwareInfo();
+  std::wstring s = fmtInt(hw.cpuCores) + L" n\u00facleos \u2022 ";
+  if (hw.ramMB > 0) {
+    unsigned long long gb = (hw.ramMB + 512) / 1024;
+    s += fmtInt((long long)gb) + L" GB RAM \u2022 ";
+  }
+  s += hw.gpuName.empty() ? L"GPU n\u00e3o identificada" : hw.gpuName;
+  if (hw.vramMB > 0 && !hw.gpuIntegrated) {
+    unsigned long long gb = (hw.vramMB + 512) / 1024;
+    s += L" (" + fmtInt((long long)gb) + L" GB)";
+  } else if (hw.gpuIntegrated) {
+    s += L" (integrada)";
+  }
+  s += L" \u2022 Tela " + fmtInt(hw.screenW) + L"x" + fmtInt(hw.screenH) + L" @ " +
+       fmtInt(hw.screenHz) + L" Hz";
+  return s;
+}
+
+int recommendedTier() {
+  const HardwareInfo& hw = hardwareInfo();
+  if (hw.gpuName.empty()) return (hw.ramMB >= 16384 && hw.cpuCores >= 8) ? 1 : 0;
+  std::wstring low = lowerWs(hw.gpuName);
+  int tier = 0;
+  if (hw.gpuIntegrated) {
+    bool strongI = nameHas(low, L"iris xe") || nameHas(low, L"arc") || nameHas(low, L"780m") ||
+                   nameHas(low, L"680m") || nameHas(low, L"vega 8") || nameHas(low, L"vega 7");
+    tier = (strongI && hw.ramMB >= 8192 && hw.cpuCores >= 4) ? 1 : 0;
+  } else {
+    if (hw.vramMB >= 6000) tier = 3;
+    else if (hw.vramMB >= 3000) tier = 2;
+    else if (hw.vramMB >= 1500) tier = 1;
+    else if (nameHas(low, L"geforce") || nameHas(low, L"rtx") || nameHas(low, L"gtx") ||
+             nameHas(low, L"radeon rx") || nameHas(low, L"arc"))
+      tier = 1;
+    if (tier > 0 && (hw.ramMB < 8192 || hw.cpuCores <= 2)) --tier;
+  }
+  return tier;
+}
+
+std::wstring presetDisplayName(int tier) {
+  switch (std::clamp(tier, 0, 3)) {
+    case 0: return L"Desempenho";
+    case 1: return L"Equilibrado";
+    case 2: return L"Qualidade";
+    default: return L"Ultra";
+  }
+}
+
+static void pickTierResolution(int tier, int& w, int& h) {
+  const HardwareInfo& hw = hardwareInfo();
+  int capW = 1280, capH = 720;
+  if (tier == 1) { capW = 1920; capH = 1080; }
+  else if (tier == 2) { capW = 2560; capH = 1440; }
+  else if (tier >= 3) { capW = 3840; capH = 2160; }
+  int limW = hw.maxW > 0 ? std::min(hw.maxW, capW) : capW;
+  int limH = hw.maxH > 0 ? std::min(hw.maxH, capH) : capH;
+  static const int kStd[][2] = {{3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900},
+                                {1366, 768},  {1280, 720},  {960, 540}};
+  for (const auto& s : kStd) {
+    if (s[0] <= limW && s[1] <= limH) {
+      w = s[0];
+      h = s[1];
+      return;
+    }
+  }
+  w = limW >= 640 ? limW : 1280;
+  h = limH >= 480 ? limH : 720;
+}
+
+std::wstring recommendedPresetSummary() {
+  int tier = recommendedTier();
+  int w = 1280, h = 720;
+  pickTierResolution(tier, w, h);
+  std::wstring s = presetDisplayName(tier) + L" \u2022 " + fmtInt(w) + L"x" + fmtInt(h);
+  if (w == 3840 && h == 2160) s += L" (4K)";
+  if (tier == 0) s += L" \u2022 sem AA";
+  else if (tier == 1) s += L" \u2022 aniso 4x";
+  else if (tier == 2) s += L" \u2022 aniso 8x";
+  else s += L" \u2022 aniso 16x";
+  return s;
+}
+
+void applyPreset(int tier, bool save) {
+  tier = std::clamp(tier, 0, 3);
+  int w = 1280, h = 720;
+  pickTierResolution(tier, w, h);
+  g_set.fullscreen = true;
+  g_set.fullscreen_exclusive = false;
+  setResolution(w, h);
+  g_set.video_hz = 60.0;
+  g_set.vsync = true;
+  g_set.frame_limit = 60.0;
+  g_set.vblank_rate = 0.0;
+  g_set.res_scale_x = 1;
+  g_set.res_scale_y = 1;
+  g_set.anisotropic = tier == 0 ? 0 : (tier == 1 ? 3 : (tier == 2 ? 4 : 5));
+  g_set.msaa2x = false;
+  g_set.async_shaders = tier > 0;
+  g_set.half_pixel = tier > 0;
+  g_set.allow_tearing = false;
+  if (save) saveSettings();
+}
+
+void applyRecommendedProfile() {
+  int tier = recommendedTier();
+  applyPreset(tier, true);
+  int w = 0, h = 0;
+  currentResolution(w, h);
+  g_status = L"Otimizado para este PC: " + presetDisplayName(tier) + L" \u2022 " + fmtInt(w) +
+             L"x" + fmtInt(h) + L" (reinicie o jogo).";
+}
 
 // O jogo so traz os pacotes de idioma e/f/it/uk/us. Com user_language = 9 (ou 0
 // em Windows pt-BR, que resolve para 9) o titulo procura Packages\pg, que nao
@@ -576,7 +868,27 @@ void loadSettings() {
     return;
   }
   g_set.fullscreen = tf.getBool(L"ui", L"fullscreen", g_set.fullscreen);
+  g_set.fullscreen_exclusive =
+      tf.getBool(L"ui", L"fullscreen_exclusive", g_set.fullscreen_exclusive);
   g_set.resolution = tf.getString(L"ui", L"resolution", g_set.resolution);
+  g_set.video_w = tf.getInt(L"ui", L"video_mode_width", g_set.video_w);
+  g_set.video_h = tf.getInt(L"ui", L"video_mode_height", g_set.video_h);
+  g_set.video_hz = tf.getDouble(L"ui", L"video_mode_refresh_rate", g_set.video_hz);
+  if (g_set.video_w < 640 || g_set.video_w > 4095) g_set.video_w = 1280;
+  if (g_set.video_h < 480 || g_set.video_h > 4095) g_set.video_h = 720;
+  if (g_set.video_hz < 24.0 || g_set.video_hz > 240.0) g_set.video_hz = 60.0;
+  {
+    int rw = 0, rh = 0;
+    if (parseWxH(g_set.resolution, rw, rh)) {
+      g_set.video_w = rw;
+      g_set.video_h = rh;
+    }
+    int ms = maxScaleFor(g_set.video_w, g_set.video_h);
+    if (g_set.res_scale_x < 1) g_set.res_scale_x = 1;
+    if (g_set.res_scale_y < 1) g_set.res_scale_y = 1;
+    if (g_set.res_scale_x > ms) g_set.res_scale_x = ms;
+    if (g_set.res_scale_y > ms) g_set.res_scale_y = ms;
+  }
   g_set.aspect = tf.getString(L"ui", L"aspect_ratio", g_set.aspect);
   g_set.driver = tf.getString(L"gpu", L"driver", g_set.driver);
   g_set.vsync = tf.getBool(L"gpu", L"vsync", g_set.vsync);
@@ -611,8 +923,22 @@ bool saveSettings() {
   TomlFile tf;
   tf.load(g_tomlPath);
   auto b = [](bool v) { return v ? std::wstring(L"true") : std::wstring(L"false"); };
+  {
+    int rw = 0, rh = 0;
+    if (parseWxH(g_set.resolution, rw, rh)) {
+      g_set.video_w = rw;
+      g_set.video_h = rh;
+    }
+    int ms = maxScaleFor(g_set.video_w, g_set.video_h);
+    g_set.res_scale_x = std::clamp(g_set.res_scale_x, 1, ms);
+    g_set.res_scale_y = std::clamp(g_set.res_scale_y, 1, ms);
+  }
   tf.setValue(L"ui", L"fullscreen", b(g_set.fullscreen));
+  tf.setValue(L"ui", L"fullscreen_exclusive", b(g_set.fullscreen_exclusive));
   tf.setValue(L"ui", L"resolution", quoteToml(g_set.resolution));
+  tf.setValue(L"ui", L"video_mode_width", fmtInt(g_set.video_w));
+  tf.setValue(L"ui", L"video_mode_height", fmtInt(g_set.video_h));
+  tf.setValue(L"ui", L"video_mode_refresh_rate", fmtDouble(g_set.video_hz, 1));
   tf.setValue(L"ui", L"aspect_ratio", quoteToml(g_set.aspect));
   tf.setValue(L"gpu", L"driver", quoteToml(g_set.driver));
   tf.setValue(L"gpu", L"vsync", b(g_set.vsync));
@@ -642,7 +968,9 @@ bool saveSettings() {
 
 void applyLowProfile() {
   g_set.fullscreen = true;
-  g_set.resolution = L"";
+  g_set.fullscreen_exclusive = false;
+  g_set.video_hz = 60.0;
+  setResolution(1280, 720);
   g_set.vsync = true;
   g_set.frame_limit = 60.0;
   g_set.vblank_rate = 0.0;
@@ -654,7 +982,7 @@ void applyLowProfile() {
   g_set.half_pixel = false;
   g_set.allow_tearing = false;
   saveSettings();
-  g_status = L"Perfil de baixo consumo aplicado e salvo.";
+  g_status = L"Perfil de baixo consumo (720p) aplicado e salvo.";
 }
 
 void resetInputDefaults() {
@@ -672,6 +1000,7 @@ void resetInputDefaults() {
 bool settingIsToggle(SId id) {
   switch (id) {
     case S_Fullscreen:
+    case S_Exclusive:
     case S_VSync:
     case S_Msaa:
     case S_Async:
@@ -690,6 +1019,7 @@ bool settingIsToggle(SId id) {
 bool settingBool(SId id) {
   switch (id) {
     case S_Fullscreen: return g_set.fullscreen;
+    case S_Exclusive: return g_set.fullscreen_exclusive;
     case S_VSync: return g_set.vsync;
     case S_Msaa: return g_set.msaa2x;
     case S_Async: return g_set.async_shaders;
@@ -706,6 +1036,7 @@ bool settingBool(SId id) {
 void toggleSetting(SId id) {
   switch (id) {
     case S_Fullscreen: g_set.fullscreen = !g_set.fullscreen; break;
+    case S_Exclusive: g_set.fullscreen_exclusive = !g_set.fullscreen_exclusive; break;
     case S_VSync: g_set.vsync = !g_set.vsync; break;
     case S_Msaa: g_set.msaa2x = !g_set.msaa2x; break;
     case S_Async: g_set.async_shaders = !g_set.async_shaders; break;
@@ -760,7 +1091,24 @@ static void cycleIntOpt(int& v, const std::vector<int>& opts, int dir) {
 
 void cycleSetting(SId id, int dir) {
   switch (id) {
-    case S_Resolution: cycleStringOpt(g_set.resolution, kResOpts, dir); break;
+    case S_Resolution: {
+      int cw = 0, ch = 0;
+      currentResolution(cw, ch);
+      std::wstring cur = fmtInt(cw) + L"x" + fmtInt(ch);
+      int n = (int)kResOpts.size();
+      int idx = -1;
+      for (int i = 0; i < n; ++i) {
+        if (lowerWs(kResOpts[(size_t)i]) == lowerWs(cur)) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx < 0) idx = dir >= 0 ? 0 : n - 1;
+      else idx = (idx + (dir >= 0 ? 1 : n - 1)) % n;
+      int nw = 0, nh = 0;
+      if (parseWxH(kResOpts[(size_t)idx], nw, nh)) setResolution(nw, nh);
+      break;
+    }
     case S_Aspect: cycleStringOpt(g_set.aspect, kAspectOpts, dir); break;
     case S_Driver: cycleStringOpt(g_set.driver, kDriverOpts, dir); break;
     case S_Fps: {
@@ -770,8 +1118,13 @@ void cycleSetting(SId id, int dir) {
       break;
     }
     case S_Scale: {
-      int v = g_set.res_scale_x;
-      cycleIntOpt(v, kScaleOpts, dir);
+      int cw = 0, ch = 0;
+      currentResolution(cw, ch);
+      int ms = maxScaleFor(cw, ch);
+      int v = std::clamp(g_set.res_scale_x, 1, ms);
+      v += dir >= 0 ? 1 : -1;
+      if (v > ms) v = 1;
+      if (v < 1) v = ms;
       g_set.res_scale_x = v;
       g_set.res_scale_y = v;
       break;
@@ -792,7 +1145,10 @@ void stepSetting(SId id, int dir) {
       break;
     }
     case S_Scale: {
-      int v = std::clamp(g_set.res_scale_x + dir, 1, 4);
+      int cw = 0, ch = 0;
+      currentResolution(cw, ch);
+      int ms = maxScaleFor(cw, ch);
+      int v = std::clamp(g_set.res_scale_x + dir, 1, ms);
       g_set.res_scale_x = v;
       g_set.res_scale_y = v;
       break;
@@ -818,8 +1174,17 @@ void stepSetting(SId id, int dir) {
 
 std::wstring settingValueText(SId id) {
   switch (id) {
-    case S_Resolution:
-      return g_set.resolution.empty() ? L"Nativa (automática)" : g_set.resolution;
+    case S_Resolution: {
+      int w = 0, h = 0;
+      currentResolution(w, h);
+      std::wstring base = fmtInt(w) + L"x" + fmtInt(h);
+      if (w == 3840 && h == 2160) return base + L" (4K)";
+      if (w == 2560 && h == 1440) return base + L" (QHD)";
+      if (w == 1920 && h == 1080) return base + L" (Full HD)";
+      if (w == 1280 && h == 720) return base + L" (HD)";
+      if (w == 960 && h == 540) return base + L" (qHD)";
+      return base;
+    }
     case S_Aspect:
       return g_set.aspect == L"stretch" ? L"Esticar (stretch)" : g_set.aspect;
     case S_Driver:
@@ -831,8 +1196,12 @@ std::wstring settingValueText(SId id) {
     case S_Fps:
       return g_set.frame_limit <= 0.5 ? L"Ilimitado"
                                       : fmtInt((long long)llround(g_set.frame_limit)) + L" fps";
-    case S_Scale:
-      return fmtInt(g_set.res_scale_x) + L"x";
+    case S_Scale: {
+      int w = 0, h = 0;
+      currentResolution(w, h);
+      int s = std::clamp(g_set.res_scale_x, 1, maxScaleFor(w, h));
+      return fmtInt(s) + L"x (" + fmtInt(w * s) + L"x" + fmtInt(h * s) + L")";
+    }
     case S_Aniso:
       switch (g_set.anisotropic) {
         case -1: return L"Automático";

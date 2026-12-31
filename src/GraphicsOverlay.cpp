@@ -1,5 +1,6 @@
 #include "GraphicsOverlay.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -105,6 +106,9 @@ class GraphicsOverlay final : public rex::ui::DialogBase {
   void DrawRenderingTab();
   void DrawAdvancedTab();
   void DrawFooter();
+  void ApplyPreset(int tier);
+  int CurrentMaxScale() const;
+  void ClampScaleTo4K();
 
   void CheckboxRow(SettingBase* setting, const char* label, const char* description);
   void ComboIntRow(SettingBase* setting, const char* label,
@@ -267,6 +271,70 @@ void GraphicsOverlay::DrawHeader() {
   ImGui::Separator();
 }
 
+// Limite de escala para o desenho interno nao passar de 4K (3840x2160).
+int GraphicsOverlay::CurrentMaxScale() const {
+  int w = 1280, h = 720;
+  if (SettingBase* sw = FindSetting({"ui.video_mode_width"})) w = ParseIntText(sw->GetText());
+  if (SettingBase* sh = FindSetting({"ui.video_mode_height"})) h = ParseIntText(sh->GetText());
+  if (w < 640) w = 640;
+  if (h < 480) h = 480;
+  int m = std::min(3840 / w, 2160 / h);
+  return std::clamp(m, 1, 4);
+}
+
+// Depois de mudar a resolucao, rebaixa a escala interna se ela passaria de 4K.
+void GraphicsOverlay::ClampScaleTo4K() {
+  const int max_scale = CurrentMaxScale();
+  for (const char* name : {"gpu.resolution_scale_x", "gpu.resolution_scale_y"}) {
+    if (SettingBase* s = FindSetting({name})) {
+      const int v = ParseIntText(s->GetText());
+      if (v > max_scale) {
+        Write(s, std::to_string(std::max(max_scale, 1)));
+      }
+    }
+  }
+}
+
+// Perfis prontos ate 4K: gravam resolucao, modo de video, escala 1x, anisotropico,
+// VSync/60 fps, MSAA/tearing desligados e compilacao assincrona.
+void GraphicsOverlay::ApplyPreset(int tier) {
+  struct Preset {
+    int w, h, aniso;
+    bool async_compile, half_pixel;
+    const char* label;
+  };
+  static constexpr Preset kPresets[4] = {
+      {1280, 720, 0, false, false, "Desempenho 720p"},
+      {1920, 1080, 3, true, true, "Equilibrado 1080p"},
+      {2560, 1440, 4, true, true, "Qualidade 1440p"},
+      {3840, 2160, 5, true, true, "Ultra 4K (2160p)"},
+  };
+  const Preset& p = kPresets[std::clamp(tier, 0, 3)];
+  auto set = [&](std::initializer_list<const char*> names, std::string_view value) {
+    if (SettingBase* s = FindSetting(names)) Write(s, value);
+  };
+  set({"ui.fullscreen"}, "true");
+  set({"ui.fullscreen_exclusive"}, "false");
+  set({"ui.resolution"}, std::to_string(p.w) + "x" + std::to_string(p.h));
+  set({"ui.aspect_ratio"}, "16:9");
+  set({"ui.video_mode_width"}, std::to_string(p.w));
+  set({"ui.video_mode_height"}, std::to_string(p.h));
+  set({"ui.video_mode_refresh_rate"}, "60");
+  set({"gpu.vsync"}, "true");
+  set({"gpu.frame_limit"}, "60");
+  set({"gpu.vblank_rate"}, "0");
+  set({"gpu.resolution_scale_x"}, "1");
+  set({"gpu.resolution_scale_y"}, "1");
+  set({"gpu.anisotropic_override"}, std::to_string(p.aniso));
+  set({"gpu.xenos.native_2x_msaa"}, "false");
+  set({"gpu.xenos.async_shader_compilation"}, p.async_compile ? "true" : "false");
+  set({"gpu.xenos.half_pixel_offset"}, p.half_pixel ? "true" : "false");
+  set({"gpu.d3d12.allow_tearing"}, "false");
+  status_ = std::string("Perfil ") + p.label +
+            " aplicado. Salve (e reinicie, se pedido) para valer.";
+  status_ok_ = true;
+}
+
 void GraphicsOverlay::DrawDisplayTab() {
   SettingBase* fullscreen = FindSetting({"ui.fullscreen"});
   SettingBase* exclusive = FindSetting({"ui.fullscreen_exclusive"});
@@ -303,23 +371,35 @@ void GraphicsOverlay::DrawDisplayTab() {
   }
 
   if (SettingBase* resolution = FindSetting({"ui.resolution"})) {
-    static constexpr const char* kOptions[] = {
-        "Padrão (modo de vídeo do jogo)", "1280x720",  "1366x768", "1600x900",
-        "1920x1080",                      "2560x1440", "3840x2160"};
+    struct ResOption {
+      const char* label;
+      const char* value;
+      int w, h;
+    };
+    static constexpr ResOption kOptions[] = {
+        {"Padrão (modo de vídeo do jogo)", "", 0, 0},
+        {"960x540", "960x540", 960, 540},
+        {"1280x720", "1280x720", 1280, 720},
+        {"1366x768", "1366x768", 1366, 768},
+        {"1600x900", "1600x900", 1600, 900},
+        {"1920x1080", "1920x1080", 1920, 1080},
+        {"2560x1440", "2560x1440", 2560, 1440},
+        {"3840x2160 (4K)", "3840x2160", 3840, 2160},
+    };
     const std::string current = resolution->GetText();
     int selected_index = 0;
     for (int i = 1; i < static_cast<int>(std::size(kOptions)); ++i) {
-      if (current == kOptions[i]) {
+      if (current == kOptions[i].value) {
         selected_index = i;
       }
     }
     const bool custom = selected_index == 0 && !current.empty();
-    const char* preview = custom ? current.c_str() : kOptions[selected_index];
+    const char* preview = custom ? current.c_str() : kOptions[selected_index].label;
     ImGui::BeginDisabled(resolution->IsFrozen());
-    if (ImGui::BeginCombo("Resolução da janela", preview)) {
+    if (ImGui::BeginCombo("Resolução (janela e jogo)", preview)) {
       for (int i = 0; i < static_cast<int>(std::size(kOptions)); ++i) {
         const bool selected = !custom && i == selected_index;
-        if (ImGui::Selectable(kOptions[i], selected)) {
+        if (ImGui::Selectable(kOptions[i].label, selected)) {
           if (i == 0) {
             if (auto reset = resolution->Reset(); reset) {
               dirty_ = true;
@@ -329,7 +409,14 @@ void GraphicsOverlay::DrawDisplayTab() {
               status_ok_ = false;
             }
           } else {
-            Write(resolution, kOptions[i]);
+            Write(resolution, kOptions[i].value);
+            if (SettingBase* vw = FindSetting({"ui.video_mode_width"})) {
+              Write(vw, std::to_string(kOptions[i].w));
+            }
+            if (SettingBase* vh = FindSetting({"ui.video_mode_height"})) {
+              Write(vh, std::to_string(kOptions[i].h));
+            }
+            ClampScaleTo4K();
           }
         }
         if (selected) {
@@ -340,8 +427,8 @@ void GraphicsOverlay::DrawDisplayTab() {
     }
     ImGui::EndDisabled();
     Tooltip(resolution,
-            "Tamanho da janela/superfície de apresentação. Para renderizar acima do 1080p use a "
-            "escala de resolução interna.");
+            "Resolução da janela e do modo de vídeo que o jogo enxerga, até 4K (3840x2160). Para "
+            "supersampling use a escala de resolução interna (limitada a 4K).");
   }
 
   if (SettingBase* aspect = FindSetting({"ui.aspect_ratio"})) {
@@ -386,32 +473,53 @@ void GraphicsOverlay::DrawDisplayTab() {
 }
 
 void GraphicsOverlay::DrawRenderingTab() {
+  ImGui::SeparatorText("Perfis rápidos (até 4K)");
+  if (ImGui::Button("Desempenho 720p")) ApplyPreset(0);
+  ImGui::SameLine();
+  if (ImGui::Button("Equilibrado 1080p")) ApplyPreset(1);
+  ImGui::SameLine();
+  if (ImGui::Button("Qualidade 1440p")) ApplyPreset(2);
+  ImGui::SameLine();
+  if (ImGui::Button("Ultra 4K (2160p)")) ApplyPreset(3);
+  ImGui::TextDisabled(
+      "Cada perfil grava resolução, modo de vídeo do jogo, escala 1x, anisotrópico, VSync/60 fps, "
+      "shaders assíncronos e desliga MSAA/tearing.");
+
   SettingBase* scale_x = FindSetting({"gpu.resolution_scale_x"});
   SettingBase* scale_y = FindSetting({"gpu.resolution_scale_y"});
   SettingBase* video_w = FindSetting({"ui.video_mode_width"});
   SettingBase* video_h = FindSetting({"ui.video_mode_height"});
   if (scale_x && scale_y) {
-    static constexpr int kScales[] = {1, 2, 3, 4};
-    static constexpr const char* kScaleLabels[] = {"1x — nativo", "2x", "3x", "4x"};
+    int vw = video_w ? ParseIntText(video_w->GetText()) : 1280;
+    int vh = video_h ? ParseIntText(video_h->GetText()) : 720;
+    if (vw < 640) vw = 640;
+    if (vh < 480) vh = 480;
+    const int max_scale = CurrentMaxScale();
     const int sx = ParseIntText(scale_x->GetText());
     const int sy = ParseIntText(scale_y->GetText());
-    const bool uniform = sx == sy;
-    int index = -1;
-    for (int i = 0; i < static_cast<int>(std::size(kScales)); ++i) {
-      if (uniform && kScales[i] == sx) {
-        index = i;
+    const bool uniform = sx == sy && sx >= 1 && sx <= max_scale;
+    std::string labels[4];
+    for (int i = 0; i < max_scale; ++i) {
+      const int s = i + 1;
+      if (s == 1) {
+        labels[i] = "1x — nativo";
+      } else {
+        labels[i] = std::to_string(s) + "x — " + std::to_string(vw * s) + "x" +
+                    std::to_string(vh * s);
       }
     }
+    const bool known = uniform && sx <= max_scale;
     const std::string custom =
         "Personalizado (X " + std::to_string(sx) + " / Y " + std::to_string(sy) + ")";
-    const char* preview = index >= 0 ? kScaleLabels[index] : custom.c_str();
+    const char* preview = known ? labels[sx - 1].c_str() : custom.c_str();
     ImGui::BeginDisabled(scale_x->IsFrozen() || scale_y->IsFrozen());
     if (ImGui::BeginCombo("Escala de resolução interna", preview)) {
-      for (int i = 0; i < static_cast<int>(std::size(kScales)); ++i) {
-        const bool selected = i == index;
-        if (ImGui::Selectable(kScaleLabels[i], selected)) {
-          Write(scale_x, std::to_string(kScales[i]));
-          Write(scale_y, std::to_string(kScales[i]));
+      for (int i = 0; i < max_scale; ++i) {
+        const int s = i + 1;
+        const bool selected = known && s == sx;
+        if (ImGui::Selectable(labels[i].c_str(), selected)) {
+          Write(scale_x, std::to_string(s));
+          Write(scale_y, std::to_string(s));
         }
         if (selected) {
           ImGui::SetItemDefaultFocus();
@@ -421,12 +529,16 @@ void GraphicsOverlay::DrawRenderingTab() {
     }
     ImGui::EndDisabled();
     Tooltip(scale_x,
-            "Multiplica a resolução de desenho (supersampling). Ex.: 2x sobre 1280x720 desenha em "
-            "2560x1440. Requer reinício.");
+            "Multiplica a resolução de desenho (supersampling) sem passar de 4K: 1080p 2x = 3840x2160, "
+            "720p 3x = 3840x2160. Requer reinício.");
     RestartBadge(scale_x);
     if (video_w && video_h) {
-      ImGui::TextDisabled("Resolução interna: %d x %d", ParseIntText(video_w->GetText()) * sx,
-                          ParseIntText(video_h->GetText()) * sy);
+      const int iw = vw * sx, ih = vh * sy;
+      ImGui::TextDisabled("Resolução interna: %d x %d%s", iw, ih,
+                          (iw == 3840 && ih == 2160) ? " (4K)" : "");
+      if (max_scale < 4) {
+        ImGui::TextDisabled("Limite de 4K para %dx%d: escala até %dx.", vw, vh, max_scale);
+      }
     }
   }
 
@@ -453,12 +565,52 @@ void GraphicsOverlay::DrawRenderingTab() {
 void GraphicsOverlay::DrawAdvancedTab() {
   ImGui::SeparatorText("Modo de vídeo informado ao jogo (requer reinício)");
   ImGui::TextWrapped(
-      "Resolução e taxa que o título enxerga. A escala de resolução interna multiplica estes "
-      "valores.");
-  SliderIntRow(FindSetting({"ui.video_mode_width"}), "Largura", 640, 1920,
-               "Largura do modo de vídeo do título.");
-  SliderIntRow(FindSetting({"ui.video_mode_height"}), "Altura", 480, 1080,
-               "Altura do modo de vídeo do título.");
+      "Resolução e taxa que o título enxerga, até 4K (3840x2160). A escala de resolução interna "
+      "multiplica estes valores sem passar de 4K.");
+  if (ImGui::Button("960x540")) {
+    if (SettingBase* w = FindSetting({"ui.video_mode_width"})) Write(w, "960");
+    if (SettingBase* h = FindSetting({"ui.video_mode_height"})) Write(h, "540");
+    if (SettingBase* r = FindSetting({"ui.resolution"})) Write(r, "960x540");
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("1280x720")) {
+    if (SettingBase* w = FindSetting({"ui.video_mode_width"})) Write(w, "1280");
+    if (SettingBase* h = FindSetting({"ui.video_mode_height"})) Write(h, "720");
+    if (SettingBase* r = FindSetting({"ui.resolution"})) Write(r, "1280x720");
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("1920x1080")) {
+    if (SettingBase* w = FindSetting({"ui.video_mode_width"})) Write(w, "1920");
+    if (SettingBase* h = FindSetting({"ui.video_mode_height"})) Write(h, "1080");
+    if (SettingBase* r = FindSetting({"ui.resolution"})) Write(r, "1920x1080");
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("2560x1440")) {
+    if (SettingBase* w = FindSetting({"ui.video_mode_width"})) Write(w, "2560");
+    if (SettingBase* h = FindSetting({"ui.video_mode_height"})) Write(h, "1440");
+    if (SettingBase* r = FindSetting({"ui.resolution"})) Write(r, "2560x1440");
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("3840x2160 (4K)")) {
+    if (SettingBase* w = FindSetting({"ui.video_mode_width"})) Write(w, "3840");
+    if (SettingBase* h = FindSetting({"ui.video_mode_height"})) Write(h, "2160");
+    if (SettingBase* r = FindSetting({"ui.resolution"})) Write(r, "3840x2160");
+  }
+  SettingBase* adv_w = FindSetting({"ui.video_mode_width"});
+  SettingBase* adv_h = FindSetting({"ui.video_mode_height"});
+  const std::string before_w = adv_w ? adv_w->GetText() : std::string();
+  const std::string before_h = adv_h ? adv_h->GetText() : std::string();
+  SliderIntRow(adv_w, "Largura", 640, 3840,
+               "Largura do modo de vídeo do título (até 3840 = 4K).");
+  SliderIntRow(adv_h, "Altura", 480, 2160,
+               "Altura do modo de vídeo do título (até 2160 = 4K).");
+  if (adv_w && adv_h &&
+      (adv_w->GetText() != before_w || adv_h->GetText() != before_h)) {
+    if (SettingBase* r = FindSetting({"ui.resolution"})) {
+      Write(r, adv_w->GetText() + "x" + adv_h->GetText());
+    }
+    ClampScaleTo4K();
+  }
   SliderDoubleRow(FindSetting({"ui.video_mode_refresh_rate"}), "Taxa de atualização", 24.0, 240.0,
                   "%.0f Hz", "Taxa de atualização informada ao título.");
 

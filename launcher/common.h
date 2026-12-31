@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwctype>
 #include <map>
@@ -81,12 +82,14 @@ enum Act {
   A_OpenOverlay,
   A_SelectGame,
   A_CloseModal,
-  A_DialogSink
+  A_DialogSink,
+  A_OptimizePC
 };
 
 // Configuracoes editaveis (parametro de H_Toggle/H_Cycle/H_StepMinus/H_StepPlus)
 enum SId {
   S_Fullscreen = 1,
+  S_Exclusive,
   S_Resolution,
   S_Aspect,
   S_Driver,
@@ -115,7 +118,10 @@ struct Hit {
 
 struct Settings {
   bool fullscreen = true;
+  bool fullscreen_exclusive = false;
   std::wstring resolution = L"";
+  int video_w = 1280, video_h = 720;
+  double video_hz = 60.0;
   std::wstring aspect = L"16:9";
   std::wstring driver = L"any";
   bool vsync = true;
@@ -135,6 +141,18 @@ struct Settings {
   double deadzone_l = 0.0, deadzone_r = 0.0;
   int user_language = 1;
   std::wstring overlay = L"";
+};
+
+// Hardware detectado para o botao "Otimizar para este PC" (deteccao Win32 pura).
+struct HardwareInfo {
+  int cpuCores = 0;
+  std::wstring cpuName;
+  unsigned long long ramMB = 0;
+  std::wstring gpuName;
+  unsigned long long vramMB = 0;
+  bool gpuIntegrated = false;
+  int screenW = 0, screenH = 0, screenHz = 0;
+  int maxW = 0, maxH = 0;
 };
 
 struct Trophy {
@@ -225,6 +243,17 @@ void loadSettings();
 bool saveSettings();
 void applyLowProfile();
 void resetInputDefaults();
+void refreshHardwareInfo();
+const HardwareInfo& hardwareInfo();
+std::wstring hardwareSummary();
+int recommendedTier();
+std::wstring presetDisplayName(int tier);
+std::wstring recommendedPresetSummary();
+void applyPreset(int tier, bool save);
+void applyRecommendedProfile();
+void currentResolution(int& w, int& h);
+void setResolution(int w, int h);
+int maxScaleFor(int w, int h);
 void toggleSetting(SId id);
 void cycleSetting(SId id, int dir);
 void stepSetting(SId id, int dir);
